@@ -10,14 +10,17 @@ const SEARCH_TIMEOUT = (typeof AGGREGATED_SEARCH_CONFIG !== 'undefined' && AGGRE
 // 键名带 v2：避免旧的、误判过的健康记录把用户锁在“只剩一个源”
 const SOURCE_HEALTH_KEY = 'sourceHealth_v2';
 const SOURCE_FAIL_THRESHOLD = 3;
-const SOURCE_COOLDOWN_MS = 5 * 60 * 1000;
+const SOURCE_COOLDOWN_MS = 2 * 60 * 1000;
 
 // 只有“这个源确实坏了”才判失败、进冷却。超时/熔断 503/临时 5xx 只是慢或瞬时，
 // 不能把还能用的源判死 —— 这正是之前“搜出来只剩一个播放源”的元凶。
 const HARD_FAILURE_BODY = /certificate|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|getaddrinfo|UNABLE_TO_VERIFY|SELF_SIGNED|DEPTH_ZERO/i;
+// 403 也要 body 坐实是封禁才判死：很多采集站是间歇性 Cloudflare 挑战页，
+// 一刀切会把还能用的源连续误判 3 次 → 冷却 → 越搜越少。
+const BAN_BODY = /forbidden|cloudflare|防盗链|被封|封禁|access\s*denied|cf-ray/i;
 function isHardSourceFailure(status, body) {
     if (status === 401) return false;   // 本站鉴权失败，不是采集源的问题
-    if (status === 403) return true;    // 上游封禁 / 防盗链
+    if (status === 403) return BAN_BODY.test(body || '');  // 403 且 body 坐实封禁才判死
     return HARD_FAILURE_BODY.test(body || '');
 }
 
@@ -179,7 +182,9 @@ async function searchByAPIAndKeyWord(apiId, query, externalSignal) {
 
             const data = await response.json();
             if (!data || !Array.isArray(data.list)) {
-                recordSourceOutcome(apiId, false);   // 200 但返回的不是有效 API 数据 = 源有问题
+                // 200 但不是有效 API 数据 = 软失败：可能是“没搜到”的合法空响应，
+                // 不计入熔断（计入会把这类源慢慢锁进冷却，越搜越少）
+                console.warn(`API ${apiId} 返回的数据格式无效`);
                 return [];
             }
 
@@ -234,10 +239,11 @@ async function searchByAPIAndKeyWord(apiId, query, externalSignal) {
             first.cleanup();
         }
     } catch (error) {
-        // 主动取消不算失败，别刷 console，也别记健康失败
+        // 主动取消不算失败，别刷 console，也别记健康失败。
+        // 网络级错误（连不上本站代理等）同样不记：那是自己这侧的问题，
+        // 记到源头上会在一次网络抖动里把全部源各记一笔失败，极易连环误杀。
         if (!isAbortError(error)) {
             console.warn(`API ${apiId} 搜索失败:`, error);
-            recordSourceOutcome(apiId, false);
         }
         return [];
     }

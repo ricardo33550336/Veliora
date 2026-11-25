@@ -180,6 +180,11 @@ img { -webkit-user-drag: none; }
 /* 源标签上底色会变（默认/选中/焦点），徽章跟着继承文字色，避免糊成一片 */
 .source-tab .q-badge { background: rgba(0,0,0,0.18); color: inherit; }
 .source-tab.selected .q-badge, .source-tab.focused .q-badge { background: rgba(255,255,255,0.25); color: inherit; }
+/* 线路测速徽章：分片实测下载速度，选源时直接挑「快」的（保留配色，不随标签底色弱化） */
+.s-badge { display: inline-block; padding: 0 0.45em; border-radius: 3px; font-size: 0.9em; font-weight: 700; line-height: 1.5; letter-spacing: 0.02em; }
+.s-badge.fast { background: rgba(76,175,80,0.25); color: #6fdd77; }
+.s-badge.mid  { background: rgba(245,197,24,0.18); color: var(--gold); }
+.s-badge.slow { background: rgba(229,57,53,0.25); color: #ff7b76; }
 
 /* ====== 焦点态：大幅放大 + 白边（Netflix 经典聚焦） ====== */
 .focusable { outline: none; }

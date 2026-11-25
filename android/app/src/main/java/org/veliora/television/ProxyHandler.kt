@@ -65,8 +65,8 @@ class ProxyHandler {
         private const val BREAKER_COOLDOWN_MS = 60_000L
 
         // 上游并发上限（同 server.mjs MAX_UPSTREAM_CONCURRENCY）。
-        // 拿不到名额也照发，只是不额外排队，避免阻塞 WebView 的拦截线程。
-        private const val MAX_UPSTREAM = 16
+        // 16 太容易排队（一次聚合搜索几十个源同时打进来），排队即超时即“源变少”
+        private const val MAX_UPSTREAM = 48
 
         private val RETRYABLE_MSG = Regex(
             "ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|socket hang up|timeout",

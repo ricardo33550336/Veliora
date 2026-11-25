@@ -1492,12 +1492,14 @@
         return (window.API_SITES && window.API_SITES[code] && window.API_SITES[code].name) || code;
     }
 
-    // ---------- 清晰度探测（方案 B：读 m3u8 主播放列表的 RESOLUTION）----------
+    // ---------- 清晰度 / 线路测速探测（方案 B：读 m3u8 主播放列表的 RESOLUTION）----------
     // 只探当前选中源的第一个 m3u8，异步、可取消、失败静默；按 URL 缓存 10 分钟。
     // 聚合源里单码率占多数，探不到就继续用 vod_remarks 的猜测结果。
     const QUALITY_PROBE_TTL = 10 * 60 * 1000;
     const QUALITY_PROBE_TIMEOUT = 4000;
-    const qualityProbeCache = new Map();   // url -> { label, ts }
+    const SPEED_PROBE_TIMEOUT = 6000;
+    const SPEED_PROBE_BYTES = 256 * 1024;   // 读 256KB 足够估速；服务器忽略 Range 也不至于拖全片
+    const qualityProbeCache = new Map();   // url -> { label, speedBps, ts }
     let qualityProbeCtrl = null;
 
     function abortQualityProbe() {
@@ -1533,49 +1535,129 @@
         return probed || extractQuality(r.vod_remarks);
     }
 
-    function sourceTabHtml(r, quality, on, index) {
+    function speedOf(r) {
+        const bps = state.detail && state.detail.probeSpeed
+            ? state.detail.probeSpeed[r.source_code || ''] : 0;
+        if (!Number.isFinite(bps) || bps <= 0) return null;
+        if (bps >= 1500000) return { text: '快', cls: 'fast' };
+        if (bps >= 400000) return { text: '中', cls: 'mid' };
+        return { text: '慢', cls: 'slow' };
+    }
+
+    function sourceTabHtml(r, quality, speed, on, index) {
         const base = r.source_name || '源' + (index + 1);
         const label = esc(base)
             + (quality ? ` <span class="q-badge">${quality}</span>` : '')
+            + (speed ? ` <span class="s-badge ${speed.cls}">${esc(speed.text)}</span>` : '')
             + (r.vod_remarks ? ' · ' + esc(r.vod_remarks) : '');
         // 选中的那个带播放图标：提示「再按一次 OK 就开播」
         return (on ? icon('play') + ' ' : '') + label;
     }
 
     // 只改选中 tab 的 innerHTML，不重绘整排（否则焦点会丢）
-    function applyProbedQuality(sourceCode, label, token) {
+    function applyProbedQuality(sourceCode, label, speedBps, token) {
         if (token !== detailToken || !state.detail) return;
         const idx = state.detail.selectedIdx;
         const r = state.detail.results[idx];
         if (!r || (r.source_code || '') !== (sourceCode || '')) return;
         state.detail.probeQuality = state.detail.probeQuality || {};
         state.detail.probeQuality[sourceCode || ''] = label;
+        state.detail.probeSpeed = state.detail.probeSpeed || {};
+        state.detail.probeSpeed[sourceCode || ''] = speedBps || 0;
         const tab = document.querySelector('#sourceTabs .source-tab.selected');
-        if (tab) tab.innerHTML = sourceTabHtml(r, label, true, idx);
+        if (tab) tab.innerHTML = sourceTabHtml(r, label || qualityOf(r), speedOf(r), true, idx);
+    }
+
+    // 拿播放列表里第一个非注释行：媒体清单 = 首个分片地址，主清单 = 首个变体地址
+    function firstPlaylistUri(text) {
+        const lines = String(text || '').split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+            const t = lines[i].trim();
+            if (t && !t.startsWith('#')) return t;
+        }
+        return '';
+    }
+
+    // 分片测速：直连源站 CDN（hls.js 播放时分片也是直连抓的，能播就能测）。
+    // Range 限 256KB、读满即断流；CORS 失败只是拿不到速度，静默返回 0。
+    async function probeSegmentSpeed(segUrl, ctrl, setTimer) {
+        try {
+            setTimer(SPEED_PROBE_TIMEOUT);
+            const t0 = performance.now();
+            const res = await fetch(segUrl, {
+                headers: { 'Range': 'bytes=0-' + (SPEED_PROBE_BYTES - 1) },
+                signal: ctrl.signal
+            });
+            if (!res.ok) return 0;
+            let bytes = 0;
+            if (res.body && res.body.getReader) {
+                const reader = res.body.getReader();
+                try {
+                    while (bytes < SPEED_PROBE_BYTES) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+                        bytes += value.byteLength;
+                    }
+                } finally {
+                    try { reader.cancel(); } catch (e) {}
+                }
+            } else {
+                const buf = await res.arrayBuffer();
+                bytes = Math.min(buf.byteLength, SPEED_PROBE_BYTES);
+            }
+            const ms = performance.now() - t0;
+            return ms > 0 ? Math.round(bytes * 1000 / ms) : 0;
+        } catch (e) {
+            return 0;   // 超时 / 取消 / CORS：速度未知，不算探测失败
+        }
     }
 
     async function probeQuality(url, sourceCode, token) {
         if (!/^https?:\/\//i.test(url) || !/\.m3u8(?:[?#]|$)/i.test(url)) return;
         const hit = qualityProbeCache.get(url);
         if (hit && Date.now() - hit.ts < QUALITY_PROBE_TTL) {
-            if (hit.label) applyProbedQuality(sourceCode, hit.label, token);
+            if (hit.label || hit.speedBps) applyProbedQuality(sourceCode, hit.label, hit.speedBps, token);
             return;
         }
         abortQualityProbe();
         const ctrl = new AbortController();
         qualityProbeCtrl = ctrl;
-        const timer = setTimeout(() => ctrl.abort(), QUALITY_PROBE_TIMEOUT);
+        let timer = setTimeout(() => ctrl.abort(), QUALITY_PROBE_TIMEOUT);
+        const setTimer = ms => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), ms); };
         try {
-            // 直连会被 CORS 挡，必须走 /proxy/（带鉴权参数）
+            // 直连会被 CORS 挡，清单要走 /proxy/（带鉴权参数）
             const proxied = await withProxyAuth(PROXY_URL + encodeURIComponent(url));
             const res = await fetch(proxied, { signal: ctrl.signal });
             if (!res.ok) return;
-            const label = parseQualityFromMaster(await res.text());
+            let text = await res.text();
+            let baseUrl = url;
+            let label = parseQualityFromMaster(text);
+            // 主播放列表：跟进第一个变体才有可测速的真实分片
+            const variant = firstPlaylistUri(text);
+            if (/#EXT-X-STREAM-INF/i.test(text) && variant) {
+                text = '';   // 主清单本身没有分片；变体拿不到就放弃测速
+                setTimer(QUALITY_PROBE_TIMEOUT);
+                const vUrl = new URL(variant, baseUrl).href;
+                const vRes = await fetch(await withProxyAuth(PROXY_URL + encodeURIComponent(vUrl)), { signal: ctrl.signal });
+                if (vRes.ok) {
+                    const vText = await vRes.text();
+                    label = label || parseQualityFromMaster(vText);
+                    if (/#EXTINF/i.test(vText)) {
+                        text = vText;
+                        baseUrl = vUrl;
+                    }
+                }
+            }
+            let speedBps = 0;
+            const seg = text ? firstPlaylistUri(text) : '';
+            if (seg) {
+                speedBps = await probeSegmentSpeed(new URL(seg, baseUrl).href, ctrl, setTimer);
+            }
             if (qualityProbeCache.size >= 100) {
                 qualityProbeCache.delete(qualityProbeCache.keys().next().value);
             }
-            qualityProbeCache.set(url, { label, ts: Date.now() });
-            if (label) applyProbedQuality(sourceCode, label, token);
+            qualityProbeCache.set(url, { label, speedBps, ts: Date.now() });
+            if (label || speedBps) applyProbedQuality(sourceCode, label, speedBps, token);
         } catch (e) {
             // 失败静默：保留 vod_remarks 的猜测结果
         } finally {
@@ -1612,6 +1694,7 @@
             preferSource: (preferSource && sources.includes(preferSource)) ? preferSource : '',
             waitFor: (preferSource && sources.includes(preferSource)) ? preferSource : '',
             probeQuality: {},   // source_code -> 探测到的清晰度标签
+            probeSpeed: {},      // source_code -> 分片测速 bytes/s（0 = 未知）
         };
         // 先用豆瓣信息占位，剧集区等首个源返回后填充
         document.getElementById('detailPoster').src = proxyImg(hdCover(cover) || '');
@@ -1695,7 +1778,7 @@
             const on = i === selectedIdx;
             t.className = 'source-tab focusable' + (on ? ' selected' : '');
             t.dataset.sourceCode = r.source_code || '';
-            t.innerHTML = sourceTabHtml(r, qualityOf(r), on, i);
+            t.innerHTML = sourceTabHtml(r, qualityOf(r), speedOf(r), on, i);
             t.onclick = () => {
                 // 已选中的源再按一次 OK 就直接开播；原来会重新拉一遍同一个源的剧集，
                 // 界面上看着像没反应（详情页打开后焦点默认就停在这里）

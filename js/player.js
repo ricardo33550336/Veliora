@@ -396,6 +396,16 @@ function showShortcutHint(text, direction) {
     }, 2000);
 }
 
+// 卡顿提示：复用 shortcutHint 的样式，但停留更久（5 秒）让 TV 用户来得及看清
+function showStallHint(text) {
+    showShortcutHint(text, 'up');
+    if (shortcutHintTimeout) clearTimeout(shortcutHintTimeout);
+    shortcutHintTimeout = setTimeout(() => {
+        const el = document.getElementById('shortcutHint');
+        if (el) el.classList.remove('show');
+    }, 5000);
+}
+
 // ---------- 跳过片头片尾 ----------
 // 时间点不做自动识别：源是边播边解的 HLS，没有跨集预分析音视频指纹的地方，误判代价还高。
 // 改由用户在播放器设置里定一次，按剧名记住，同剧其余集自动套用；总开关单独存。
@@ -640,9 +650,10 @@ function initPlayer(videoUrl) {
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 90,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        maxBufferSize: 30 * 1000 * 1000,
+        // 慢源是常态：前向缓冲从 30s 提到 60s，网络抖动一下不至于立刻卡住
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 60 * 1000 * 1000,
         maxBufferHole: 0.5,
         fragLoadingMaxRetry: 6,
         fragLoadingMaxRetryTimeout: 64000,
@@ -652,7 +663,8 @@ function initPlayer(videoUrl) {
         levelLoadingMaxRetry: 4,
         levelLoadingRetryDelay: 1000,
         startLevel: -1,
-        abrEwmaDefaultEstimate: 500000,
+        // 起播估速太保守会让 auto 码率从极低画质慢慢爬；提到 1Mbps 加速收敛
+        abrEwmaDefaultEstimate: 1000000,
         abrBandWidthFactor: 0.95,
         abrBandWidthUpFactor: 0.7,
         abrMaxWithRealBitrate: true,
@@ -732,6 +744,29 @@ function initPlayer(videoUrl) {
                         // 视频进度超过1秒，隐藏错误（如果存在）
                         document.getElementById('error').style.display = 'none';
                     }
+                });
+
+                // 卡顿检测：缓冲耗尽（waiting）持续 5 秒仍未恢复时提示换源。
+                // 源站 CDN 慢是最常见的卡顿原因；恢复播放/拖动进度即重置计时，
+                // 同一轮播放内最多每 60 秒提醒一次，避免循环刷屏。
+                let stallTimer = null;
+                let lastStallHint = 0;
+                const clearStallTimer = function () {
+                    if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+                };
+                video.addEventListener('waiting', function () {
+                    if (stallTimer) return;
+                    stallTimer = setTimeout(function () {
+                        stallTimer = null;
+                        // readyState < 3 = 仍在等数据，确认是真卡顿而不是暂时没有画面
+                        if (video.readyState < 3 && Date.now() - lastStallHint > 60000) {
+                            lastStallHint = Date.now();
+                            showStallHint('当前源线路较慢，建议返回换其他源');
+                        }
+                    }, 5000);
+                });
+                ['playing', 'seeked', 'pause'].forEach(function (ev) {
+                    video.addEventListener(ev, clearStallTimer);
                 });
 
                 hls.loadSource(url);
