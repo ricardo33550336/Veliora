@@ -16,6 +16,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
@@ -76,8 +77,78 @@ class ProxyHandler {
 
     private class Breaker(var fails: Int = 0, var openUntil: Long = 0L, var probing: Boolean = false)
 
+    // ---------- 远程转发 ----------
+    // 页面始终请求同源的 /proxy/<目标>（不跨域、不混合内容），是否真的由本机出网
+    // 由 remoteBase 决定：为空=本机直连；非空=交给远端的转发端点
+    // （例如 http://1.2.3.4:8080/proxy/）。这样不需要域名，也不需要 TLS。
+    // 国内可达的域名：即使配了远程转发也由本机直连。
+    // 豆瓣按海外 IP 拒绝是常态，而且为了几张封面绕一圈境外毫无意义。
+    private val LOCAL_ONLY_HOSTS = listOf("douban.com", "doubanio.com", "douban.fm")
+
+    @Volatile private var remoteBase: String = ""
+    @Volatile private var remoteAuth: String = ""
+
+    fun setRemote(base: String?, auth: String?) {
+        remoteBase = base?.trim().orEmpty()
+        if (remoteBase.isNotEmpty() && !remoteBase.endsWith("/")) remoteBase = "$remoteBase/"
+        remoteAuth = auth?.trim().orEmpty()
+        if (remoteBase.isNotEmpty()) {
+            breakers.clear()   // 目标 host 的熔断记录在远程模式下没有意义
+            Log.i(TAG, "已切换到远程转发: $remoteBase")
+        } else {
+            Log.i(TAG, "已切回本机直连")
+        }
+    }
+
+    fun isRemote(): Boolean = remoteBase.isNotEmpty()
+
+    /** 该目标是否应该走本机直连（未配远程，或属于国内可达域名） */
+    private fun useLocalLink(target: String): Boolean {
+        if (remoteBase.isEmpty()) return true
+        val h = hostOf(target)?.lowercase() ?: return true
+        return LOCAL_ONLY_HOSTS.any { h == it || h.endsWith(".$it") }
+    }
+
+    /** 把目标 URL 包装成远端端点的请求地址；未配置远程时原样返回 */
+    private fun upstreamUrl(target: String): String {
+        val base = remoteBase
+        if (useLocalLink(target)) return target
+        val sb = StringBuilder(base)
+        sb.append(URLEncoder.encode(target, "UTF-8"))
+        if (remoteAuth.isNotEmpty()) {
+            // 时间签名：sig = HMAC-SHA256(密码哈希, "v1|<分钟桶>")。
+            // 相比静态 auth（永久有效的钥匙），它一分钟一换，URL 泄露也很快作废。
+            // 服务端只认签名；算不出来就不带参数（会 401，但不会退回静态钥匙）
+            sb.append("?sig=").append(bucketSig()).append("&t=").append(System.currentTimeMillis())
+        }
+        return sb.toString()
+    }
+
+    /** 当前分钟桶的 HMAC 签名；算法与 js/proxy-auth.js、proxy-lite.go 保持一致 */
+    private fun bucketSig(): String = try {
+        val bucket = System.currentTimeMillis() / 60000
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(remoteAuth.toByteArray(), "HmacSHA256"))
+        mac.doFinal("v1|$bucket".toByteArray())
+            .joinToString("") { String.format("%02x", it) }
+    } catch (e: Exception) {
+        ""   // 算不出来就回退旧式 auth
+    }
+
     private val breakers = ConcurrentHashMap<String, Breaker>()
     private val upstreamSlots = Semaphore(MAX_UPSTREAM, true)
+
+    // 远程模式下真正的耗时在远端（它自己有 12s 上游超时），本机这层只等它回包，
+    // 用直连时那套 10s 总预算会把慢源提前掉断，所以单独给一个宽松的 client。
+    private val remoteClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .build()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -168,7 +239,9 @@ class ProxyHandler {
             return errorResponse(400, "无效或被禁止的目标 URL")
         }
 
-        val host = hostOf(target)
+        // 远程模式下本机并没有直连目标，目标 host 的成功/失败不代表本机链路状况，
+        // 所以不在本地做熔断（远端服务自己有）
+        val host = if (useLocalLink(target)) hostOf(target) else null
         if (host != null && !breakerAllow(host)) {
             return errorResponse(503, "上游 $host 近期连续失败，已临时熔断")
         }
@@ -198,12 +271,15 @@ class ProxyHandler {
      */
     private fun executeWithRetry(target: String, host: String?): WebResourceResponse {
         val reqBuilder = Request.Builder()
-            .url(target)
+            .url(upstreamUrl(target))
             .header("User-Agent", USER_AGENT)
             .header("Accept", "*/*")
-        // 豆瓣图片 CDN 有防盗链，需带对应 Referer，否则返回 418（对齐 server.mjs）
-        if (target.contains("doubanio.com")) {
+        // 豆瓣：图床缺 Referer 返回 418；接口缺 Cookie 会被判「异常请求」。
+        // bid 是豆瓣的匿名 cookie，随机生成即可显著降低风控命中率。
+        if (target.contains("douban.com") || target.contains("doubanio.com")) {
             reqBuilder.header("Referer", "https://movie.douban.com/")
+            reqBuilder.header("Accept-Language", "zh-CN,zh;q=0.9")
+            reqBuilder.header("Cookie", "bid=" + randomBid())
         }
         val req = reqBuilder.build()
 
@@ -218,7 +294,7 @@ class ProxyHandler {
             attempt++
 
             try {
-                val call = client.newCall(req)
+                val call = (if (useLocalLink(target)) client else remoteClient).newCall(req)
                 val resp = call.execute()
 
                 // 5xx / 429 可重试；重试次数用尽后按最终结果返回
@@ -337,6 +413,12 @@ class ProxyHandler {
         if (host in BLOCKED_HOSTS) return false
         if (BLOCKED_IP_PREFIXES.any { host.startsWith(it) }) return false
         return true
+    }
+
+    /** 豆瓣匿名 cookie bid：11 位小写字母数字 */
+    private fun randomBid(): String {
+        val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+        return (1..11).map { chars.random() }.joinToString("")
     }
 
     private fun hostOf(url: String): String? = try {

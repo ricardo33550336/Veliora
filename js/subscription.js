@@ -26,7 +26,8 @@
     const CACHE_KEY = 'veliora_subscription_cache_v1';
     const CUSTOM_KEY = 'customAPIs';
     const SELECTED_KEY = 'selectedAPIs';
-    const PROXY = (typeof PROXY_URL !== 'undefined') ? PROXY_URL : '/proxy/';
+    // 代理端点可在设置页切换（本地 / 自建远程），用时读取，不能捕获成常量
+    const proxyBase = () => (typeof PROXY_URL !== 'undefined' ? PROXY_URL : '/proxy/');
     const FETCH_TIMEOUT = 20000;
 
     // 同一订阅的进行中请求；value 为 Promise
@@ -117,7 +118,7 @@
 
     // ---------- 网络：优先直连（GitHub raw / gh-proxy 均带 CORS），失败回退项目代理 ----------
     async function buildProxyUrl(target) {
-        const raw = PROXY + encodeURIComponent(target);
+        const raw = proxyBase() + encodeURIComponent(target);
         try {
             if (window.ProxyAuth && typeof window.ProxyAuth.addAuthToProxyUrl === 'function') {
                 return await window.ProxyAuth.addAuthToProxyUrl(raw);

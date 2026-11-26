@@ -1,5 +1,205 @@
 // 全局常量配置
-const PROXY_URL = '/proxy/';    // 适用于 Cloudflare, Netlify (带重写), Vercel (带重写)
+// 网页/浏览器端允许选中与复制文本；APK 里的 TV 端保持禁用（遥控器导航不该带出选区高亮）。
+// AndroidTV 这个 JS 接口由原生壳注入，浏览器里不存在。
+try {
+    if (typeof window.AndroidTV === 'undefined') {
+        document.documentElement.classList.add('tv-selectable');
+    }
+} catch (e) {}
+
+// ------------------------------------------------------------
+//  代理端点 PROXY_URL
+//   - 默认 '/proxy/'（同源）：Android 端由 ProxyHandler.kt 用 OkHttp 原生转发，
+//     Web 端由 server.mjs / Vercel / Netlify 重写转发。
+//   - 可改成自建远程代理：'https://proxy.example.com/proxy/'
+//     改由服务器发起抓取，绕开家宽链路上对采集源 API 的封锁；
+//     视频分片仍由播放器直连 CDN，不经服务器，所以 1C1G 的小机器也扛得住。
+//   - 值存 localStorage，改完即时生效（所有调用点都是「用时读取」）。
+// ------------------------------------------------------------
+const PROXY_BASE_KEY = 'velioraProxyBase';
+const PROXY_BASE_DEFAULT = '/proxy/';
+
+/**
+ * 规范化用户输入的代理地址：
+ *   '' / 空         → 默认同源 '/proxy/'
+ *   'proxy.x.com'   → https://proxy.x.com/proxy/
+ *   'http://a:81'   → http://a:81/proxy/
+ *   非法            → null（调用方提示用户）
+ */
+function normalizeProxyBase(raw) {
+    let v = String(raw == null ? '' : raw).trim();
+    if (!v) return PROXY_BASE_DEFAULT;
+    // 用了别的协议（ftp:// 等）直接拒绝，不能让后面的补 https 把它拼成怪东西
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^https?:\/\//i.test(v)) return null;
+    if (!/^https?:\/\//i.test(v) && !v.startsWith('/')) v = 'https://' + v;
+    // 同源相对路径必须以 /proxy/ 结尾，否则请求会落到静态文件上
+    if (v.startsWith('/')) return /^\/proxy\/$/.test(v) ? v : null;
+    let u;
+    try { u = new URL(v); } catch (e) { return null; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!u.hostname) return null;
+    let path = u.pathname.replace(/\/+$/, '');
+    // 只填了域名/前缀时自动补 /proxy
+    if (!/\/proxy$/i.test(path)) path = path + '/proxy';
+    return u.origin + path + '/';
+}
+
+function getProxyBase() {
+    try {
+        const stored = localStorage.getItem(PROXY_BASE_KEY);
+        if (stored) {
+            const n = normalizeProxyBase(stored);
+            if (n) return n;
+        }
+    } catch (e) {}
+    return PROXY_BASE_DEFAULT;
+}
+
+// 是否运行在 APK 原生壳（有 JS 桥）
+function hasNativeBridge() {
+    return typeof window.AndroidTV !== 'undefined'
+        && typeof window.AndroidTV.setProxyEndpoint === 'function';
+}
+
+/** 把「出网方式」推给原生层；网页端无桥时什么都不做 */
+function pushProxyToNative(remoteBase, authHash) {
+    if (!hasNativeBridge()) return;
+    try { window.AndroidTV.setProxyEndpoint(remoteBase || '', authHash || ''); } catch (e) {}
+}
+
+// 用户配置的远程端点（空串 = 本机直连）
+let PROXY_REMOTE = '';
+// 页面实际使用的请求前缀：网页端直接打远程地址；APK 里恒为同源 /proxy/
+//（否则 https://appassets 的页面请 http:// 会被 WebView 当混合内容拦掉）
+let PROXY_URL = PROXY_BASE_DEFAULT;
+
+/** 根据 localStorage + 是否原生壳，重算 PROXY_URL / PROXY_REMOTE，并同步给原生 */
+function refreshProxyState() {
+    const configured = getProxyBase();
+    PROXY_REMOTE = configured === PROXY_BASE_DEFAULT ? '' : configured;
+    if (PROXY_REMOTE && hasNativeBridge()) {
+        PROXY_URL = PROXY_BASE_DEFAULT;            // 交给原生转发
+        pushProxyToNative(PROXY_REMOTE, getProxyAuthHash());
+    } else {
+        PROXY_URL = configured;                    // 网页端直连远程
+        pushProxyToNative('', '');                 // 确保原生不残留旧配置
+    }
+    return PROXY_REMOTE;
+}
+
+/** 写入代理端点，返回规范化后的值；非法返回 null（此时不改动当前值） */
+function setProxyBase(raw) {
+    const n = normalizeProxyBase(raw);
+    if (!n) return null;
+    try {
+        if (n === PROXY_BASE_DEFAULT) localStorage.removeItem(PROXY_BASE_KEY);
+        else localStorage.setItem(PROXY_BASE_KEY, n);
+    } catch (e) {}
+    refreshProxyState();
+    return n;
+}
+
+// 始终指向本机/同源代理（不经远程服务器）
+const PROXY_URL_LOCAL = '/proxy/';
+
+/**
+ * 国内可达的域名（豆瓣 + 图床）：**不走远程服务器**。
+ * 理由：豆瓣本身在国内直连就通，绕美国一圈既慢又可能被豆瓣按海外 IP 拒绝。
+ * 远程代理只用来解决"采集源被墙"这一个问题。
+ */
+function isDomesticHost(url) {
+    const u = String(url || '');
+    return /(^|\.)(douban\.com|doubanio\.com|douban\.fm)(\/|:|$)/i.test(u);
+}
+
+/** 拼一条走本机代理的 URL（带站点密码哈希，APK 里原生会忽略鉴权） */
+function localProxyUrl(target) {
+    const hash = (window.__ENV__ && window.__ENV__.PASSWORD) || '';
+    return PROXY_URL_LOCAL + encodeURIComponent(target)
+        + '?auth=' + encodeURIComponent(hash) + '&t=' + Date.now();
+}
+
+/**
+ * 同步取「当前应该用的鉴权哈希」：图片这类同步拼 URL 的路径没法 await，
+ * 但用错哈希就会 401（远程代理的密码和站点登录密码是两把钥匙）。
+ */
+function proxyAuthHashSync() {
+    if (PROXY_REMOTE) {
+        const h = getProxyAuthHash();
+        if (/^[a-f0-9]{64}$/i.test(h)) return h;
+    }
+    return (window.__ENV__ && window.__ENV__.PASSWORD) || '';
+}
+
+function isRemoteProxy() {
+    return !!PROXY_REMOTE;
+}
+
+// 远程代理的鉴权哈希（sha256(服务器 PASSWORD)）。
+// 单独存：APK 里没有服务端注入的 __ENV__.PASSWORD（会剩下字面量），
+// 且远程端点密码与站点密码可以不同。
+const PROXY_AUTH_KEY = 'velioraProxyAuth';
+
+function getProxyAuthHash() {
+    try { return localStorage.getItem(PROXY_AUTH_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setProxyAuthHash(hash) {
+    try {
+        if (hash) localStorage.setItem(PROXY_AUTH_KEY, hash);
+        else localStorage.removeItem(PROXY_AUTH_KEY);
+    } catch (e) {}
+    if (window.ProxyAuth && window.ProxyAuth.clearAuthCache) window.ProxyAuth.clearAuthCache();
+    // 密码变了要同步给原生（它在转发时自己拼 ?auth=）
+    if (hasNativeBridge()) pushProxyToNative(PROXY_REMOTE, hash || '');
+    return hash || '';
+}
+
+/**
+ * 探测代理端点是否通：请求一个体积极小、且不含任何采集源地址的公开接口。
+ * 返回 { ok, ms, status, error }。
+ */
+async function probeProxyBase(base, timeoutMs) {
+    // 传空/不传 = 测「实际请求链路」（APK 里是同源 /proxy/，由原生转发）
+    const root = (base === '' || base === undefined || base === null)
+        ? PROXY_URL
+        : (normalizeProxyBase(base) || PROXY_URL);
+    const target = root + encodeURIComponent('https://api.github.com/zen');
+    const ctrl = new AbortController();
+    const timer = setTimeout(function () { ctrl.abort(); }, timeoutMs || 8000);
+    const t0 = Date.now();
+    try {
+        const url = (window.ProxyAuth && window.ProxyAuth.addAuthToProxyUrl)
+            ? await window.ProxyAuth.addAuthToProxyUrl(target)
+            : target;
+        const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+        const ms = Date.now() - t0;
+        if (!res.ok) return { ok: false, ms: ms, status: res.status, error: 'HTTP ' + res.status };
+        return { ok: true, ms: ms, status: res.status, error: null };
+    } catch (e) {
+        return { ok: false, ms: Date.now() - t0, status: 0, error: (e && e.name === 'AbortError') ? '超时' : ((e && e.message) || '请求失败') };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+// 到这里 PROXY_AUTH_KEY / getProxyAuthHash 都已就绪，可以安全地初始化一次
+refreshProxyState();
+
+window.VelioraProxyBase = {
+    get: getProxyBase,
+    set: setProxyBase,
+    normalize: normalizeProxyBase,
+    isRemote: isRemoteProxy,
+    getAuthHash: getProxyAuthHash,
+    authHashSync: proxyAuthHashSync,
+    localUrl: localProxyUrl,
+    isDomestic: isDomesticHost,
+    setAuthHash: setProxyAuthHash,
+    probe: probeProxyBase,
+    KEY: PROXY_BASE_KEY,
+    DEFAULT: PROXY_BASE_DEFAULT,
+};
 // const HOPLAYER_URL = 'https://hoplayer.com/index.html';
 const SEARCH_HISTORY_KEY = 'videoSearchHistory';
 const MAX_HISTORY_ITEMS = 5;

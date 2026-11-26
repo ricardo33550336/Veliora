@@ -441,65 +441,58 @@ function renderRecommend(tag, pageLimit, pageStart) {
         });
 }
 
-async function fetchDoubanData(url) {
-    // 添加超时控制
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000); // 10秒超时
-    
-    // 注意：请求打的是本站 /proxy/，真正连豆瓣的那一跳在代理侧（UA 伪装、
-    // 图床防盗链 Referer 都由 server.mjs / ProxyHandler.kt 负责），这里无需伪装。
-    // 且 fetch 的 User-Agent / Referer 属于 forbidden header，浏览器会直接丢弃。
-    const fetchOptions = {
-        signal: controller.signal,
-        headers: {
-            'Accept': 'application/json, text/plain, */*',
-        }
-    };
+// 豆瓣风控很敏感：同样的 URL 短时间重复请求会被判「异常请求」。
+// 这里做两层保护：① 同一 URL 并发去重 ② 结果缓存（标签 6 小时、列表 10 分钟）。
+const doubanCache = new Map();     // url -> { ts, data, ttl }
+const doubanInflight = new Map();  // url -> Promise
 
-    try {
-        // 添加鉴权参数到代理URL
-        const proxiedUrl = await window.ProxyAuth?.addAuthToProxyUrl ? 
-            await window.ProxyAuth.addAuthToProxyUrl(PROXY_URL + encodeURIComponent(url)) :
-            PROXY_URL + encodeURIComponent(url);
-            
-        // 尝试直接访问（豆瓣API可能允许部分CORS请求）
-        const response = await fetch(proxiedUrl, fetchOptions);
-        clearTimeout(timeoutId);
-        
-        if (!response.ok) {
-            throw new Error(`HTTP error! Status: ${response.status}`);
-        }
-        
-        return await response.json();
-    } catch (err) {
-        console.error("豆瓣 API 请求失败（直接代理）：", err);
-        
-        // 失败后尝试备用方法：作为备选
-        const fallbackUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
-        
-        try {
-            const fallbackResponse = await fetch(fallbackUrl);
-            
-            if (!fallbackResponse.ok) {
-                throw new Error(`备用API请求失败! 状态: ${fallbackResponse.status}`);
-            }
-            
-            const data = await fallbackResponse.json();
-            
-            // 解析原始内容
-            if (data && data.contents) {
-                return JSON.parse(data.contents);
-            } else {
-                throw new Error("无法获取有效数据");
-            }
-        } catch (fallbackErr) {
-            console.error("豆瓣 API 备用请求也失败：", fallbackErr);
-            throw fallbackErr; // 向上抛出错误，让调用者处理
-        }
-    }
+function doubanTtl(url) {
+    return /\/j\/search_tags/i.test(url) ? 6 * 60 * 60 * 1000 : 10 * 60 * 1000;
 }
 
-// 抽取渲染豆瓣卡片的逻辑到单独函数
+async function fetchDoubanData(url, opts = {}) {
+    const now = Date.now();
+    const hit = doubanCache.get(url);
+    if (hit && now - hit.ts < hit.ttl) return hit.data;
+    if (doubanInflight.has(url)) return doubanInflight.get(url);
+
+    const task = (async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), opts.timeout || 10000);
+        try {
+            // 豆瓣国内可达，固定走本机代理；UA/Referer/bid cookie 由代理侧补齐
+            // （fetch 里设这些属于 forbidden header，浏览器会丢弃）
+            const proxiedUrl = (window.VelioraProxyBase && window.VelioraProxyBase.localUrl)
+                ? window.VelioraProxyBase.localUrl(url)
+                : PROXY_URL + encodeURIComponent(url);
+
+            const response = await fetch(proxiedUrl, {
+                signal: controller.signal,
+                headers: { 'Accept': 'application/json, text/plain, */*' },
+            });
+            if (!response.ok) {
+                const body = await response.text().catch(() => '');
+                // 豆瓣反爬的典型响应：正文里带这句中文
+                if (/异常请求|请登录再试/.test(body)) {
+                    const err = new Error('豆瓣风控：请稍后再试（短时间内请求过多）');
+                    err.riskControl = true;
+                    throw err;
+                }
+                throw new Error('HTTP ' + response.status);
+            }
+            const data = await response.json();
+            doubanCache.set(url, { ts: Date.now(), data: data, ttl: doubanTtl(url) });
+            return data;
+        } finally {
+            clearTimeout(timeoutId);
+            doubanInflight.delete(url);
+        }
+    })();
+
+    doubanInflight.set(url, task);
+    return task;
+}
+
 function renderDoubanCards(data, container) {
     // 创建文档片段以提高性能
     const fragment = document.createDocumentFragment();
@@ -533,7 +526,9 @@ function renderDoubanCards(data, container) {
             const originalCoverUrl = item.cover;
             
             // 2. 也准备代理URL作为备选
-            const proxiedCoverUrl = PROXY_URL + encodeURIComponent(originalCoverUrl);
+            const proxiedCoverUrl = (window.VelioraProxyBase && window.VelioraProxyBase.localUrl)
+                ? window.VelioraProxyBase.localUrl(originalCoverUrl)
+                : PROXY_URL + encodeURIComponent(originalCoverUrl);
             
             // 为不同设备优化卡片布局
             card.innerHTML = `

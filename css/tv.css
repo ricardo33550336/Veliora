@@ -33,8 +33,11 @@ html, body {
     background: var(--bg); color: var(--text);
     font-family: var(--font);
     overflow: hidden; -webkit-font-smoothing: antialiased;
-    user-select: none;
+    user-select: none;   /* TV 遥控器导航不该带出选区高亮 */
 }
+/* 网页端由 config.js 打上 .tv-selectable：允许选中/复制文本 */
+html.tv-selectable, html.tv-selectable body { user-select: text; -webkit-user-select: text; }
+html.tv-selectable input, html.tv-selectable textarea { user-select: text; -webkit-user-select: text; }
 img { -webkit-user-drag: none; }
 
 /* ============================ 顶部导航 ============================ */
@@ -332,6 +335,9 @@ img { -webkit-user-drag: none; }
 
 /* ============================ 弹层（输入/选项/免责声明） ============================ */
 .prompt-label { font-size: clamp(17px,1.5vw,26px); font-weight: 800; max-width: 62vw; text-align: center; }
+/* 网页端用真正的 input：可粘贴、可选中、可调系统输入法 */
+.prompt-input { width: min(46vw, 680px); font-size: clamp(18px,1.6vw,28px); font-weight: 700; padding: 0.55em 0.9em; border-radius: var(--radius); background: var(--panel); border: 1px solid #4a4a4a; color: var(--text); outline: none; font-family: inherit; }
+.prompt-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); }
 .disclaimer-text { max-width: 54vw; text-align: left; font-size: clamp(14px,1.1vw,18px); line-height: 1.7; color: var(--text-dim); font-weight: 500; }
 .disclaimer-text h3 { color: var(--text); text-align: center; font-size: 1.5em; margin: 0 0 0.8em; }
 .disclaimer-text b { color: var(--text); }

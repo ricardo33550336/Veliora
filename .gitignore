@@ -24,3 +24,13 @@ coverage
 *.sln
 *.sw?
 .env
+
+# 本地部署脚本（含密码流程，不进仓库）
+scripts/deploy-proxy.sh
+scripts/proxy-lite.py
+scripts/proxy-lite.go
+scripts/go.mod
+scripts/proxy-lite
+dist/
+scripts/sync-home-ip.sh
+scripts/build-proxy.sh

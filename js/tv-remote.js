@@ -20,7 +20,12 @@
                     loading: false, done: false, seen: new Set() },
         homeStale: false,          // 设置里改了影响首页的开关后置位
     };
-    const PROXY = (typeof PROXY_URL !== 'undefined') ? PROXY_URL : '/proxy/';
+    // 代理端点可在设置页切换（本地 / 自建远程），所以这里只能是 getter，不能捕获成常量
+    const proxyBase = () => (typeof PROXY_URL !== 'undefined' ? PROXY_URL : '/proxy/');
+
+    // 是否运行在 APK 原生壳里：只有 TV 需要手写软键盘（没有输入法），
+    // 网页端一律用真正的 <input>，这样才能粘贴/选中/用系统输入法。
+    const NATIVE_TV = () => typeof window.AndroidTV !== 'undefined';
     let epReversed = localStorage.getItem('episodesReversed') === 'true';
 
     const esc = s => String(s == null ? '' : s)
@@ -41,6 +46,7 @@
         backspace: 'M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z',
         download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
         upload: 'M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z',
+        lock: 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6zm3 12c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z',
         arrowUp: 'M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z',
         arrowDown: 'M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z',
     };
@@ -121,8 +127,21 @@
         if (!u) return '';
         const hit = imgUrlCache.get(u);
         if (hit && Date.now() - hit.ts < 8 * 60 * 1000) return hit.url;
-        const hash = (window.__ENV__ && window.__ENV__.PASSWORD) || '';
-        const url = PROXY + encodeURIComponent(u) + '?auth=' + encodeURIComponent(hash) + '&t=' + Date.now();
+        // 豆瓣图床走本机代理（国内直连就通，不必绕境外）；其余（采集源 CDN）才走远程。
+        // 走远程时必须用「代理密码」的哈希，用错会 401 → 封面全白。
+        let url;
+        if (window.VelioraProxyBase && window.VelioraProxyBase.localUrl && window.VelioraProxyBase.isDomestic(u)) {
+            url = window.VelioraProxyBase.localUrl(u);
+        } else {
+            // 只发时间签名（服务端不再接受静态 auth）。缓存未预热时异步补算后重试一次。
+            const sig = (window.ProxyAuth && window.ProxyAuth.bucketSigSync) ? window.ProxyAuth.bucketSigSync() : '';
+            if (sig) {
+                url = proxyBase() + encodeURIComponent(u) + '?sig=' + sig + '&t=' + Date.now();
+            } else {
+                if (window.ProxyAuth && window.ProxyAuth.bucketSig) window.ProxyAuth.bucketSig().catch(() => {});
+                url = proxyBase() + encodeURIComponent(u);   // 无签名：大概率 401，但不伪造 auth
+            }
+        }
         imgUrlCache.set(u, { url, ts: Date.now() });
         return url;
     }
@@ -133,7 +152,8 @@
     function warmupPlayback(url) {
         try {
             if (url && window.AndroidTV && typeof AndroidTV.warmup === 'function') AndroidTV.warmup(url);
-        } catch (e) { /* 预热失败不影响正常播放 */ }
+        } catch (e) {
+            if (e && e.riskControl) { toast('豆瓣限流了，等几分钟再试'); d.loading = false; if (gen !== null) hideLoading(); return; } /* 预热失败不影响正常播放 */ }
     }
 
     // 可用采集源（selectedAPIs 中的内置源 + custom_N 自定义源）
@@ -980,6 +1000,21 @@
         el.onclick = fn;
         return el;
     }
+    // 网页端：搜索框是 div，收不到原生粘贴。整页监听 paste，直接追到搜索词里。
+    //（真 input 内的粘贴交给浏览器自己处理，不抢）
+    document.addEventListener('paste', (e) => {
+        const ae = document.activeElement;
+        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+        if (promptGate.active || optGate.active) return;
+        if (state.view !== 'search') return;
+        const data = e.clipboardData || window.clipboardData;
+        const text = data ? data.getData('text') : '';
+        if (!text) return;
+        e.preventDefault();
+        state.query += text.replace(/\s+/g, ' ').trim();
+        renderQuery();
+    });
+
     function renderQuery() {
         const buf = pyBuf ? '<span class="py-buf">' + esc(pyBuf) + '</span>' : '';
         document.getElementById('searchBox').innerHTML =
@@ -1030,7 +1065,7 @@
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeout);
         try {
-            const base = PROXY + encodeURIComponent(url);
+            const base = proxyBase() + encodeURIComponent(url);
             const target = window.ProxyAuth && window.ProxyAuth.addAuthToProxyUrl
                 ? await window.ProxyAuth.addAuthToProxyUrl(base) : base;
             const res = await fetch(target, { signal: controller.signal });
@@ -1892,6 +1927,26 @@
         } else updateEpOrderBtn();
     }
 
+    /** 通用复制：优先 Clipboard API，失败回退 textarea */
+    function copyText(text, doneMsg) {
+        const done = () => toast(doneMsg || '已复制');
+        const fallback = () => {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed'; ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                ok ? done() : toast('复制失败，当前环境不支持剪贴板');
+            } catch (e) { toast('复制失败，当前环境不支持剪贴板'); }
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, fallback);
+        } else fallback();
+    }
+
     function copyEpisodeLinks() {
         const eps = (state.detail && state.detail.episodes) || [];
         if (!eps.length) { toast('暂无可复制的链接'); return; }
@@ -2007,6 +2062,32 @@
                 this.resolve = res;
                 const el = getPromptOverlay();
                 el.classList.remove('hidden');
+
+                // 网页/桌面：用真 input —— 可粘贴、可选中、可调系统输入法
+                if (!NATIVE_TV()) {
+                    el.innerHTML = `
+                        <div class="prompt-label">${esc(label)}</div>
+                        <input class="prompt-input" id="promptInput" type="text" spellcheck="false"
+                               autocomplete="off" autocapitalize="off" autocorrect="off">
+                        <div class="chips" id="promptActions"></div>`;
+                    this._prevOverlay = overlayEl;
+                    overlayEl = el;
+                    const inp = document.getElementById('promptInput');
+                    inp.value = opts.value || '';
+                    inp.addEventListener('input', () => { this.value = inp.value; });
+                    inp.addEventListener('keydown', ev => {
+                        if (ev.key === 'Enter') { ev.preventDefault(); this.close(this.value.trim()); }
+                        else if (ev.key === 'Escape') { ev.preventDefault(); this.close(null); }
+                    });
+                    const act = document.getElementById('promptActions');
+                    act.appendChild(chipBtn('粘贴', () => this.paste(), null, 'copy'));
+                    act.appendChild(chipBtn('清空', () => { this.value = ''; this.render(); }));
+                    act.appendChild(chipBtn('取消', () => this.close(null), 'warn'));
+                    act.appendChild(chipBtn('确定', () => this.close(this.value.trim()), 'on', 'check'));
+                    setTimeout(() => { inp.focus(); inp.select(); }, 60);
+                    return;
+                }
+
                 el.innerHTML = `
                     <div class="prompt-label">${esc(label)}</div>
                     <div class="search-box" id="promptBox" style="min-width:46vw"></div>
@@ -2039,11 +2120,26 @@
             }
             kb.appendChild(keyBtn('空格', 'key focusable', () => { this.value += ' '; this.render(); }));
             kb.appendChild(keyBtn('', 'key focusable', () => { this.value = this.value.slice(0, -1); this.render(); }, 'backspace'));
+            // TV 上没法用系统粘贴，提供一个读剪贴板的入口（成功/失败都提示，不静默失败）
+            kb.appendChild(keyBtn('粘贴', 'key focusable', () => this.paste()));
             kb.appendChild(keyBtn('清空', 'key focusable', () => { this.value = ''; this.render(); }));
             kb.appendChild(keyBtn('取消', 'key focusable act', () => this.close(null)));
             kb.appendChild(keyBtn('确定', 'key focusable wide act', () => this.close(this.value.trim()), 'check'));
         },
+        async paste() {
+            try {
+                const t = await navigator.clipboard.readText();
+                if (!t) { toast('剪贴板是空的'); return; }
+                this.value += t;
+                this.render();
+                toast('已粘贴');
+            } catch (e) {
+                toast(NATIVE_TV() ? '系统不允许读剪贴板，请用物理键盘输入' : '浏览器不允许读剪贴板，请按 Ctrl/⌘+V');
+            }
+        },
         render() {
+            const inp = document.getElementById('promptInput');
+            if (inp) { if (inp.value !== this.value) inp.value = this.value; return; }
             const b = document.getElementById('promptBox');
             if (b) b.innerHTML = esc(this.value) + '<span class="cursor">|</span>';
         },
@@ -2057,6 +2153,12 @@
             if (r) r(result);
         },
         onKey(e) {
+            // 真 input 自己会处理编辑键，这里只拦 Esc；否则退格/回车会被抢走
+            const inp = document.getElementById('promptInput');
+            if (inp && document.activeElement === inp) {
+                if (e.key === 'Escape') { e.preventDefault(); this.close(null); }
+                return;
+            }
             switch (e.key) {
                 case 'ArrowUp':    e.preventDefault(); navigate('up'); break;
                 case 'ArrowDown':  e.preventDefault(); navigate('down'); break;
@@ -2294,6 +2396,23 @@
     // 防累计卡顿：按 id 去重、数量硬上限、CSS content-visibility 跳过屏外渲染。
     const DISC_MAX_ITEMS = 240;
 
+    /**
+     * 发现页的请求地址：走 search_subjects（标签维度）。
+     * 筛选条件 → 标签的映射：类型 > 地区 > 自定义标签，取第一个非空的当标签。
+     * 豆瓣的 search_subjects 只认 tags + sort=recommend，没有 genres/countries 参数。
+     */
+    function discoverSubjectsUrl(d) {
+        const tag = (d.genre || d.country || d.tags[0] || d.form || '热门');
+        const type = d.form === '电视剧' ? 'tv' : 'movie';
+        const limit = 20;
+        return 'https://movie.douban.com/j/search_subjects' +
+            '?type=' + type +
+            '&tag=' + encodeURIComponent(tag) +
+            '&sort=recommend' +
+            '&page_limit=' + limit +
+            '&page_start=' + d.pageStart;
+    }
+
     async function loadDiscover(append) {
         const d = state.discover;
         const box = document.getElementById('discResults');
@@ -2309,18 +2428,17 @@
             gen = beginLoading('加载豆瓣推荐…');
         }
         try {
-            const tagsParam = [d.form, ...d.tags].join(',');
-            const url =
-                `https://movie.douban.com/j/new_search_subjects?sort=${d.sort}&range=0,10` +
-                `&tags=${encodeURIComponent(tagsParam)}` +
-                (d.genre ? `&genres=${encodeURIComponent(d.genre)}` : '') +
-                (d.country ? `&countries=${encodeURIComponent(d.country)}` : '') +
-                `&start=${d.pageStart}`;
+            // 豆瓣已对匿名访问 new_search_subjects 全面风控（返回「异常请求」），
+            // 加 Cookie/Referer/UA 都无效；而 search_subjects（标签维度）仍然正常。
+            // 所以发现页改走标签接口：把筛选条件映射成一个标签，排序固定 recommend。
+            const url = discoverSubjectsUrl(d);
             const data = await fetchDoubanData(url);
             // 已取消：结果直接丢弃，原来的网格内容保持不动
             if (gen !== null && loadingCancelled(gen)) return;
             // 去重（豆瓣分页偶有条目重叠）
-            const subs = ((data && data.data) || []).filter(it => {
+            // 新接口返回 {subjects:[...]}；兼容旧接口的 {data:[...]}
+            const raw = (data && (data.subjects || data.data)) || [];
+            const subs = raw.filter(it => {
                 const key = it.id || it.title;
                 if (!key || d.seen.has(key)) return false;
                 d.seen.add(key);
@@ -2358,12 +2476,111 @@
         renderCustomChips();
         renderSubChips();
         renderToggleChips();
+        renderProxyChips();
         renderDataChips();
+    }
+
+    // ---------- 网络代理端点（本地 / 自建远程）----------
+    function renderProxyChips() {
+        const box = document.getElementById('proxyChips');
+        if (!box) return;
+        box.innerHTML = '';
+        // 显示用「用户配置的端点」，不是 PROXY_URL：APK 里 PROXY_URL 恒为同源 /proxy/
+        const configured = window.VelioraProxyBase.get();
+        const base = configured;
+        const remote = !!window.VelioraProxyBase.isRemote();
+
+        const info = chipBtn(remote ? '远程：' + base : '本地转发（默认）', () => {
+            toast(remote
+                ? '采集源 API 由该服务器发起，视频分片仍直连 CDN'
+                : '采集源与播放列表由本机转发（Android 端为原生 OkHttp）');
+        }, remote ? 'on' : '');
+        box.appendChild(info);
+
+        box.appendChild(chipBtn('设置远程代理', async () => {
+            const v = await promptGate.open('代理服务器地址（留空恢复本地）', {
+                charset: 'url',
+                value: remote ? base : '',
+            });
+            if (v === null) return;
+            const n = window.VelioraProxyBase.set(v.trim());
+            if (!n) { toast('地址格式不对，示例：https://proxy.example.com'); return; }
+            renderProxyChips();
+            toast(n === window.VelioraProxyBase.DEFAULT
+                ? '已恢复本地转发'
+                : '已切换代理端点，搜一次试试');
+        }, null, 'settings'));
+
+        if (remote) {
+            const hasAuth = /^[a-f0-9]{64}$/i.test(window.VelioraProxyBase.getAuthHash());
+            box.appendChild(chipBtn(hasAuth ? '代理密码已设置' : '设置代理密码', async () => {
+                const pwd = await promptGate.open('服务器的访问密码（部署脚本里设的 PASSWORD）', {
+                    charset: 'url',
+                });
+                if (pwd === null) return;
+                if (!pwd.trim()) {
+                    window.VelioraProxyBase.setAuthHash('');
+                    renderProxyChips();
+                    toast('已清除代理密码（服务器无密码时才适用）');
+                    return;
+                }
+                const hash = await sha256Hex(pwd.trim());
+                window.VelioraProxyBase.setAuthHash(hash);
+                renderProxyChips();
+                toast('代理密码已保存');
+            }, hasAuth ? 'on' : null, 'lock'));
+        }
+
+        box.appendChild(chipBtn('测试代理连通', async () => {
+            toast('正在测试代理端点…');
+            const r = await window.VelioraProxyBase.probe('', 8000);
+            if (r.ok) toast('代理正常：' + r.ms + 'ms（经 ' + (remote ? '远程服务器' : '本机') + '）');
+            else if (r.status === 401 || r.status === 403) toast('代理鉴权失败：请先设置代理密码');
+            else toast('代理不可用：' + r.error + (remote ? '，检查地址与服务器状态' : ''));
+        }, null, 'check'));
+
+        // 白名单：让代理只能抓你自己的采集站。密码万一泄露也当不了梯子。
+        box.appendChild(chipBtn('生成域名白名单', () => {
+            const list = buildAllowHostsArg();
+            const cmd = "cd /opt/veliora && " +
+                "(grep -q '^ALLOW_HOSTS=' .env " +
+                "&& sed -i 's|^ALLOW_HOSTS=.*|ALLOW_HOSTS=" + list + "|' .env " +
+                "|| echo 'ALLOW_HOSTS=" + list + "' >> .env) " +
+                "&& systemctl restart veliora-proxy && systemctl is-active veliora-proxy";
+            copyText(cmd, '白名单命令已复制（共 ' + list.split(',').length + ' 个域名），到 VPS 上以 root 执行');
+        }, null, 'shield'));
+
+        if (remote) {
+            box.appendChild(chipBtn('恢复本地代理', () => {
+                window.VelioraProxyBase.set('');
+                renderProxyChips();
+                toast('已恢复本地转发');
+            }, 'warn', 'close'));
+        }
     }
 
     // 订阅源与手工源都落在 customAPIs，用 subscriptionId 区分：
     // 「自定义源」区只管手工源，订阅源在「TVBOX 订阅」区单独管理。
     function isManualCustom(api) { return !api || !api.subscriptionId; }
+
+
+    /**
+     * 从当前所有源地址里提取主机名，拼成服务端白名单参数。
+     * 用途：VPS 上设了 ALLOW_HOSTS 后就只能抓这些站——即使密码泄露也当不了梯子。
+     * 顺带把豆瓣（走本机代理，但同一份名单留着不冲突）也算进去。
+     */
+    function buildAllowHostsArg() {
+        const hosts = new Set(['douban.com', 'doubanio.com']);
+        const addHost = (api) => {
+            try {
+                const h = new URL(api).hostname.toLowerCase();
+                // 去掉 www / 常见 CDN 前缀，白名单支持子域后缀匹配
+                hosts.add(h.replace(/^www\./, ''));
+            } catch (e) { /* 非法地址忽略 */ }
+        };
+        Object.values(window.API_SITES || {}).forEach(s => { if (s && s.api) addHost(s.api); });
+        return Array.from(hosts).sort().join(',');
+    }
 
     function renderSrcChips() {
         const sel = new Set(getSelected());
@@ -2429,6 +2646,7 @@
                 customDelMode ? 'close' : (sel.has(key) ? 'check' : null)));
         });
         box.appendChild(chipBtn('添加自定义源', addCustomSource, null, 'add'));
+        if (manualCountOf(customs) > 0) box.appendChild(chipBtn('源体检', healthCheckSources, null, 'check'));
         const manualCount = customs.filter(isManualCustom).length;
         if (manualCount) {
             box.appendChild(chipBtn(customDelMode ? '完成' : '删除源', () => {
@@ -2444,16 +2662,110 @@
         }
     }
 
+    function manualCountOf(customs) {
+        return (customs || []).filter(isManualCustom).length;
+    }
+
+    /**
+     * 源体检：对每个已选源发一次真实搜索，报告「结果条数 / 错误原因」。
+     * 用于回答「为什么加了源还是搜不到」——区分网络不通、鉴权失败、不支持搜索、无结果。
+     */
+    async function healthCheckSources() {
+        const keys = getSources();
+        if (!keys.length) { toast('没有已选中的源'); return; }
+        const q = (state.query || '').trim() || '爱情';
+        const rows = new Array(keys.length);
+        const t0 = Date.now();
+        const BUDGET_MS = 15000;    // 整轮总预算：到点就收，绝不让用户干等
+        const PER_TIMEOUT = 5000;   // 单个源上限
+        const CONCURRENCY = 8;      // 20 个源约 3 轮，正常 10s 内出结果
+        let next = 0, done = 0;
+        const gen = beginLoading('正在体检 ' + keys.length + ' 个源…');
+        showLoading('正在体检 0/' + keys.length + ' 个源（关键词：' + q + '）…');
+
+        const worker = async () => {
+            while (true) {
+                const i = next++;
+                if (i >= keys.length) return;
+                if (loadingCancelled(gen)) return;
+                const k = keys[i];
+                const isCustom = k.startsWith('custom_');
+                const obj = isCustom ? (getCustomAPIs()[+k.slice(7)] || {}) : ((window.API_SITES || {})[k] || {});
+                const name = obj.name || k;
+                const base = isCustom ? obj.url : obj.api;
+                if (!base) { rows[i] = [name, '✘ 源地址缺失']; continue; }
+                const left = BUDGET_MS - (Date.now() - t0);
+                if (left <= 500) { rows[i] = [name, '— 跳过（本轮超预算）']; continue; }
+                const r = await probeOneSource(base, q, Math.min(PER_TIMEOUT, left));
+                rows[i] = r.ok ? [name, '✔ ' + r.n + ' 条 · ' + r.ms + 'ms'] : [name, '✘ ' + r.msg];
+                done++;
+                if (!loadingCancelled(gen)) {
+                    showLoading('正在体检 ' + done + '/' + keys.length + ' 个源…');
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, keys.length) }, worker));
+        if (loadingCancelled(gen)) return;
+        hideLoading();
+        const okCount = rows.filter(r => r && r[1] && r[1].charAt(0) === '✔').length;
+        const html = '<div style="text-align:left">' +
+            '<div style="margin-bottom:0.6em;font-weight:800">' + okCount + '/' + keys.length +
+            ' 个源可用 · 用时 ' + Math.round((Date.now() - t0) / 1000) + 's</div>' +
+            rows.map(function (r) {
+                if (!r) return '';
+                return '<div style="margin:0.25em 0"><b>' + esc(r[0]) + '</b>　' + esc(r[1]) + '</div>';
+            }).join('') +
+            '<div style="margin-top:0.8em;color:var(--text-dim);font-size:0.85em">经 ' +
+            (isRemoteProxy() ? '远程代理' : '本机代理') + ' · 关键词「' + esc(q) + '」</div></div>';
+        await optGate.open(html, [{ text: '关闭', value: true }]);
+    }
+
+    async function probeOneSource(base, q, timeoutMs) {
+        const url = base + '?ac=videolist&wd=' + encodeURIComponent(q);
+        const limit = timeoutMs || 8000;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), limit);
+        const t0 = Date.now();
+        try {
+            const res = await fetch(await withProxyAuth(proxyBase() + encodeURIComponent(url)), { signal: ctrl.signal });
+            const ms = Date.now() - t0;
+            if (!res.ok) {
+                const body = await res.text().catch(() => '');
+                return { ok: false, ms: ms, msg: 'HTTP ' + res.status + (body ? ' · ' + body.slice(0, 40) : '') };
+            }
+            const text = await res.text();
+            try {
+                const j = window.VelioraTVBox.parseLenientJson(text);
+                if (j && Array.isArray(j.list)) return { ok: true, n: j.list.length, ms: ms, msg: '' };
+            } catch (e) {}
+            if (/暂不支持|not\s*support/i.test(text)) return { ok: false, ms: ms, msg: '不支持关键词搜索' };
+            return { ok: false, ms: ms, msg: '返回非 API 数据: ' + text.slice(0, 40).replace(/\s+/g, ' ') };
+        } catch (e) {
+            const msg = (e && e.name === 'AbortError') ? '超时' : ((e && e.message) || '请求失败');
+            return { ok: false, ms: Date.now() - t0, msg: msg + '（上限 ' + Math.round(limit / 1000) + 's）' };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     async function addCustomSource() {
         const max = (typeof CUSTOM_API_CONFIG !== 'undefined' && CUSTOM_API_CONFIG.maxSources) || 5;
         // 订阅导入的源不占用手工源名额
-        if (getCustomAPIs().filter(isManualCustom).length >= max) { toast(`最多支持 ${max} 个自定义源`); return; }
-        const name = await promptGate.open('自定义源名称');
-        if (!name) return;
-        let url = await promptGate.open('API 地址（如 https://example.com/api.php/provide/vod）', { charset: 'url' });
-        if (!url) return;
-        url = url.replace(/\/+$/, '');
-        if (!/^https?:\/\/.+/.test(url)) { toast('地址需以 http:// 或 https:// 开头'); return; }
+        if (getCustomAPIs().filter(isManualCustom).length >= max) {
+            toast(`最多支持 ${max} 个手工自定义源（订阅导入的不占用名额）`);
+            return;
+        }
+        // 先问地址：用户手里拿到的就是一条 URL；名称留空自动取域名
+        let url = await promptGate.open('API 地址（粘贴后按确定）', { charset: 'url' });
+        if (url === null) return;
+        url = String(url).trim().replace(/\/+$/, '');
+        if (!url) { toast('地址不能为空'); return; }
+        if (!/^https?:\/\/.+/i.test(url)) { toast('地址需以 http:// 或 https:// 开头，收到：' + url.slice(0, 36)); return; }
+        let derived = '';
+        try { derived = new URL(url).hostname.replace(/^www\./, ''); } catch (e) {}
+        let name = await promptGate.open('源名称（留空则用 ' + (derived || '域名') + '）');
+        if (name === null) return;
+        name = String(name || '').trim() || derived || ('自定义源' + (getCustomAPIs().length + 1));
         const isAdult = await optGate.open('该源的内容类型？', [
             { text: '普通资源站', value: false },
             { text: '成人资源站 ⚠', value: true, cls: 'warn' },
@@ -2464,9 +2776,15 @@
         store.set('customAPIs', apis);
         setSelected(getSelected().concat('custom_' + (apis.length - 1)));
         syncYellowFilterWithAdult();
-        toast('已添加自定义源：' + name);
         renderSettings();
         setTimeout(() => setFocus(document.querySelector('#customChips .chip')), 60);
+
+        // 加完立刻实测一次，直接告诉用户这个源到底能不能用（比“加了没变化”有用）
+        toast('已添加：' + name + '，正在实测…');
+        const q = (state.query || '').trim() || '爱情';
+        const r = await probeOneSource(url, q);
+        if (r.ok) toast('源可用：' + name + ' 返回 ' + r.n + ' 条（' + r.ms + 'ms）');
+        else toast('已添加但实测失败：' + r.msg + '（可到「源体检」复查）');
     }
 
     function removeCustomSource(idx) {
@@ -2691,7 +3009,9 @@
         const items = {};
         ['selectedAPIs', 'customAPIs', 'yellowFilterEnabled', 'adFilteringEnabled',
          'doubanEnabled', 'hasInitializedDefaults', 'viewingHistory', SEARCH_HISTORY_KEY,
-         'veliora_subscriptions_v1', 'veliora_subscription_cache_v1']
+         'veliora_subscriptions_v1', 'veliora_subscription_cache_v1',
+         (window.VelioraProxyBase && window.VelioraProxyBase.KEY) || 'velioraProxyBase',
+         'velioraProxyAuth']
             .forEach(key => {
                 const v = localStorage.getItem(key);
                 if (v !== null) items[key] = v;
@@ -2841,6 +3161,37 @@
             const c = document.getElementById('loading');
             overlayEl = c;
             c.classList.remove('hidden');
+
+            // 网页/桌面：真 input 才能粘贴密码（遥控器场景继续用软键盘）
+            if (!NATIVE_TV()) {
+                c.innerHTML = `
+                    <div style="font-size:1.6vw;font-weight:800">需要访问密码</div>
+                    <input class="prompt-input" id="pwInput" type="password" spellcheck="false"
+                           autocomplete="current-password" style="text-align:center">
+                    <div class="chips" id="pwActions"></div>`;
+                const inp = document.getElementById('pwInput');
+                inp.addEventListener('input', () => { this.value = inp.value; });
+                inp.addEventListener('keydown', ev => {
+                    if (ev.key === 'Enter') { ev.preventDefault(); this.submit(); }
+                });
+                const act = document.getElementById('pwActions');
+                act.appendChild(chipBtn('粘贴', async () => {
+                    try {
+                        const t = await navigator.clipboard.readText();
+                        if (t) { this.value += t; this.render(); toast('已粘贴'); }
+                    } catch (e) { toast('浏览器不允许读剪贴板，请按 Ctrl/⌘+V'); }
+                }, null, 'copy'));
+                act.appendChild(chipBtn('确定', () => this.submit(), 'on', 'check'));
+                this.onKey = (e) => {
+                    if (document.activeElement === inp) {
+                        if (e.key === 'Escape') { e.preventDefault(); }
+                        return;   // 其余编辑键交给真 input
+                    }
+                };
+                setTimeout(() => inp.focus(), 60);
+                return;
+            }
+
             c.innerHTML = `
                 <div style="font-size:1.6vw;font-weight:800">需要访问密码</div>
                 <div class="search-box" id="pwBox" style="min-width:40vw;text-align:center">
@@ -2869,6 +3220,8 @@
             };
         },
         render() {
+            const inp = document.getElementById('pwInput');
+            if (inp) { if (inp.value !== this.value) inp.value = this.value; return; }
             const b = document.getElementById('pwBox');
             if (b) b.innerHTML = (this.value ? '•'.repeat(this.value.length) : '') + '<span class="cursor">|</span>';
         },
@@ -2883,7 +3236,11 @@
                 c.innerHTML = LOADING_HTML;   // 还原 spinner 结构，showLoading 才有 #loadingMsg 可用
                 toast('验证成功');
                 boot();
-            } else { this.value = ''; this.render(); toast('密码错误（密码区分大小写，可用 ABC 键切换）'); }
+            } else {
+                this.value = '';
+                this.render();
+                toast(NATIVE_TV() ? '密码错误（密码区分大小写，可用 ABC 键切换）' : '密码错误（区分大小写）');
+            }
         }
     };
     function buildPwKeyboard() {

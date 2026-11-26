@@ -39,6 +39,9 @@ class MainActivity : Activity() {
         private const val REQ_FILE_CHOOSER = 2
         private const val SHELL_PREFS = "veliora_shell"
         private const val KEY_PENDING_REPORT = "pendingReport"
+        // 远程转发端点（采集源 JSON 走它出网；视频分片仍然直连 CDN）
+        private const val KEY_PROXY_REMOTE = "proxyRemoteBase"
+        private const val KEY_PROXY_AUTH = "proxyRemoteAuth"
 
         // 注入脚本约定的应答值：拿不到它就认为渲染进程已经不在了
         private const val JS_OK = "\"ok\""
@@ -118,8 +121,14 @@ class MainActivity : Activity() {
         setContentView(root)
 
         // 上次在播放器里被系统杀掉时没送达的回报，这次启动补上（页面加载完即送）
-        pendingReport = getSharedPreferences(SHELL_PREFS, MODE_PRIVATE)
-            .getString(KEY_PENDING_REPORT, null)
+        val prefs = getSharedPreferences(SHELL_PREFS, MODE_PRIVATE)
+        pendingReport = prefs.getString(KEY_PENDING_REPORT, null)
+
+        // 恢复「远程转发」配置：页面还没加载就要生效，否则首屏搜索会走错链路
+        proxy.setRemote(
+            prefs.getString(KEY_PROXY_REMOTE, ""),
+            prefs.getString(KEY_PROXY_AUTH, "")
+        )
 
         webView = createWebView()
         root.addView(webView, matchParent())
@@ -215,6 +224,27 @@ class MainActivity : Activity() {
         wv.addJavascriptInterface(object {
             @JavascriptInterface
             fun exitApp() = runOnUiThread { finish() }
+
+            /**
+             * 设置远程转发端点。base 传空串=恢复本机直连。
+             * 页面里 PROXY_URL 始终是同源的 /proxy/，真正的出网位置由这里决定，
+             * 因此不需要域名、也不需要 HTTPS（不存在混合内容问题）。
+             */
+            @JavascriptInterface
+            fun setProxyEndpoint(base: String?, auth: String?) {
+                proxy.setRemote(base, auth)
+                getSharedPreferences(SHELL_PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_PROXY_REMOTE, base?.trim().orEmpty())
+                    .putString(KEY_PROXY_AUTH, auth?.trim().orEmpty())
+                    .apply()
+            }
+
+            /** 供设置页显示当前出网方式；返回 "" 表示本机直连 */
+            @JavascriptInterface
+            fun getProxyEndpoint(): String {
+                return getSharedPreferences(SHELL_PREFS, MODE_PRIVATE)
+                    .getString(KEY_PROXY_REMOTE, "").orEmpty()
+            }
 
             /**
              * 起播预热：页面在跳 player.html 前把 m3u8 播放列表提前交给原生拉好，

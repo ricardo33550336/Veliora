@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Veliora</title>
     <link rel="icon" href="image/logo.png">
-    <link rel="stylesheet" href="css/tv.css?v=28">
+    <link rel="stylesheet" href="css/tv.css?v=29">
 </head>
 <body>
 
@@ -86,6 +86,10 @@
             <div class="chips" id="toggleChips"></div>
         </div>
         <div class="set-section">
+            <div class="set-title">网络代理 <span class="set-sub">采集源 API 走此端点；视频分片始终直连 CDN，不经服务器</span></div>
+            <div class="chips" id="proxyChips"></div>
+        </div>
+        <div class="set-section">
             <div class="set-title">历史与配置</div>
             <div class="chips" id="dataChips"></div>
         </div>
@@ -138,14 +142,14 @@
     <!-- ============ 底层脚本（与主项目完全一致，直接复用） ============ -->
     <script src="libs/sha256.min.js"></script>
     <script>window._jsSha256 = window.sha256;</script>
-    <script src="js/config.js?v=3"></script>
-    <script src="js/proxy-auth.js"></script>
+    <script src="js/config.js?v=7"></script>
+    <script src="js/proxy-auth.js?v=4"></script>
     <script src="js/customer_site.js?v=3"></script>
     <script src="js/api.js"></script>
     <script src="js/search.js?v=4"></script>
     <script src="js/tvbox_parser.js?v=1"></script>
-    <script src="js/subscription.js?v=1"></script>
-    <script src="js/douban.js"></script>
+    <script src="js/subscription.js?v=2"></script>
+    <script src="js/douban.js?v=4"></script>
     <script src="js/password.js"></script>
 
     <!-- 环境变量注入（PASSWORD 由服务器端替换） -->
@@ -156,6 +160,6 @@
 
     <!-- 电视版 UI 层（遥控器导航） -->
     <script src="js/pinyin-dict.js?v=1"></script>
-    <script src="js/tv-remote.js?v=43"></script>
+    <script src="js/tv-remote.js?v=53"></script>
 </body>
 </html>
