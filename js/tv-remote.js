@@ -3343,8 +3343,13 @@
         ['selectedAPIs', 'customAPIs', 'yellowFilterEnabled', 'adFilteringEnabled',
          'doubanEnabled', 'hasInitializedDefaults', 'viewingHistory', SEARCH_HISTORY_KEY,
          'veliora_subscriptions_v1', 'veliora_subscription_cache_v1',
+         'searchSourceMode',
+         // 代理配置必须一起带：端点 + 密码哈希。换设备后不重新输密码就能直接用。
+         // 注意这里存的是 SHA-256 哈希（64 位十六进制），不是明文密码。
          (window.VelioraProxyBase && window.VelioraProxyBase.KEY) || 'velioraProxyBase',
-         'velioraProxyAuth']
+         'velioraProxyAuth',
+         // 老版本把密码哈希写在这里（proxy-auth.js 的站点密码路径），一起导出才不会丢
+         'proxyAuthHash', 'passwordHash', 'passwordVerified']
             .forEach(key => {
                 const v = localStorage.getItem(key);
                 if (v !== null) items[key] = v;
@@ -3354,13 +3359,16 @@
         config.hash = await sha256Hex(JSON.stringify(config.data));
         const fileName = 'Veliora-Settings_' + times + '.json';
         const text = JSON.stringify(config);
+        // 明确告知：文件里有凭证哈希，别随手外传
+        const hasCred = !!(items.velioraProxyAuth || items.proxyAuthHash || items.passwordHash);
+        const credNote = hasCred ? '（含代理端点与密码哈希，勿外传）' : '（未设置代理密码）';
 
         // Android TV：WebView 不处理 blob: 下载，<a download> 点下去会被静默丢弃
         // （以前只弹「已导出」但什么都没发生）。走原生桥写真实文件，并把路径提示出来。
         if (window.AndroidTV && typeof window.AndroidTV.saveTextFile === 'function') {
             let saved = '';
             try { saved = window.AndroidTV.saveTextFile(fileName, text) || ''; } catch (e) {}
-            if (saved) { toast('配置已导出到：' + saved); return; }
+            if (saved) { toast('配置已导出到：' + saved + credNote); return; }
         }
 
         const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -3372,7 +3380,7 @@
         a.click();
         document.body.removeChild(a);
         window.URL.revokeObjectURL(url);
-        toast('配置已导出（浏览器下载目录）');
+        toast('配置已导出（浏览器下载目录）' + credNote);
     }
 
     async function applyImportedConfig(config) {
