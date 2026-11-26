@@ -123,25 +123,29 @@
     // 同一张图复用同一 URL（缓存 8 分钟内有效，服务端时间戳窗口为 10 分钟），
     // 否则 Billboard 焦点跟随时每次都会重新下载。
     const imgUrlCache = new Map();
+    /** 把图片地址包成代理地址（带当前分钟的时间签名） */
+    function proxiedImageUrl(u) {
+        if (window.VelioraProxyBase && window.VelioraProxyBase.localUrl && window.VelioraProxyBase.isDomestic(u)) {
+            return window.VelioraProxyBase.localUrl(u);   // 豆瓣：本机代理补 Referer/Cookie
+        }
+        const sig = (window.ProxyAuth && window.ProxyAuth.bucketSigSync) ? window.ProxyAuth.bucketSigSync() : '';
+        const base = proxyBase() + encodeURIComponent(u);
+        return sig ? base + '?sig=' + sig + '&t=' + Date.now() : base;
+    }
+
+    /**
+     * 图片地址：
+     *   豆瓣 → 必须走代理（缺 Referer 返回 403/418）
+     *   其它 → 先直连（采集源图床基本直连就通，比绕境外快，也不吃代理白名单），
+     *          加载失败再由全局 error 兜底改成代理。
+     */
     function proxyImg(u) {
         if (!u) return '';
         const hit = imgUrlCache.get(u);
         if (hit && Date.now() - hit.ts < 8 * 60 * 1000) return hit.url;
-        // 豆瓣图床走本机代理（国内直连就通，不必绕境外）；其余（采集源 CDN）才走远程。
-        // 走远程时必须用「代理密码」的哈希，用错会 401 → 封面全白。
-        let url;
-        if (window.VelioraProxyBase && window.VelioraProxyBase.localUrl && window.VelioraProxyBase.isDomestic(u)) {
-            url = window.VelioraProxyBase.localUrl(u);
-        } else {
-            // 只发时间签名（服务端不再接受静态 auth）。缓存未预热时异步补算后重试一次。
-            const sig = (window.ProxyAuth && window.ProxyAuth.bucketSigSync) ? window.ProxyAuth.bucketSigSync() : '';
-            if (sig) {
-                url = proxyBase() + encodeURIComponent(u) + '?sig=' + sig + '&t=' + Date.now();
-            } else {
-                if (window.ProxyAuth && window.ProxyAuth.bucketSig) window.ProxyAuth.bucketSig().catch(() => {});
-                url = proxyBase() + encodeURIComponent(u);   // 无签名：大概率 401，但不伪造 auth
-            }
-        }
+        const domestic = !!(window.VelioraProxyBase && window.VelioraProxyBase.isDomestic
+            && window.VelioraProxyBase.isDomestic(u));
+        const url = (domestic || !/^https?:\/\//i.test(u)) ? proxiedImageUrl(u) : u;
         imgUrlCache.set(u, { url, ts: Date.now() });
         return url;
     }
@@ -152,8 +156,7 @@
     function warmupPlayback(url) {
         try {
             if (url && window.AndroidTV && typeof AndroidTV.warmup === 'function') AndroidTV.warmup(url);
-        } catch (e) {
-            if (e && e.riskControl) { toast('豆瓣限流了，等几分钟再试'); d.loading = false; if (gen !== null) hideLoading(); return; } /* 预热失败不影响正常播放 */ }
+        } catch (e) { /* 预热失败不影响正常播放 */ }
     }
 
     // 可用采集源（selectedAPIs 中的内置源 + custom_N 自定义源）
@@ -2678,12 +2681,17 @@
         // 白名单：让代理只能抓你自己的采集站。密码万一泄露也当不了梯子。
         box.appendChild(chipBtn('生成域名白名单', () => {
             const list = buildAllowHostsArg();
+            const real = list.split(',').filter(h => h && !/douban(io)?\.com$/i.test(h));
+            if (!real.length) {
+                toast('没找到采集源域名：请先在「设置 → 自定义源」添加源，再生成白名单');
+                return;
+            }
             const cmd = "cd /opt/veliora && " +
                 "(grep -q '^ALLOW_HOSTS=' .env " +
                 "&& sed -i 's|^ALLOW_HOSTS=.*|ALLOW_HOSTS=" + list + "|' .env " +
                 "|| echo 'ALLOW_HOSTS=" + list + "' >> .env) " +
                 "&& systemctl restart veliora-proxy && systemctl is-active veliora-proxy";
-            copyText(cmd, '白名单命令已复制（共 ' + list.split(',').length + ' 个域名），到 VPS 上以 root 执行');
+            copyText(cmd, '白名单命令已复制：' + real.length + ' 个源域名 + 豆瓣，到 VPS 上以 root 执行');
         }, null, 'shield'));
 
         if (remote) {
@@ -2741,13 +2749,16 @@
     function buildAllowHostsArg() {
         const hosts = new Set(['douban.com', 'doubanio.com']);
         const addHost = (api) => {
+            if (!api) return;
             try {
-                const h = new URL(api).hostname.toLowerCase();
-                // 去掉 www / 常见 CDN 前缀，白名单支持子域后缀匹配
-                hosts.add(h.replace(/^www\./, ''));
+                const h = new URL(api).hostname.toLowerCase().replace(/^www\./, '');
+                if (!h || /(^|\.)example\.(com|org|net)$/i.test(h)) return;   // 模板占位符
+                hosts.add(h);
             } catch (e) { /* 非法地址忽略 */ }
         };
         Object.values(window.API_SITES || {}).forEach(s => { if (s && s.api) addHost(s.api); });
+        // 真正在用的源（自定义源 + TVBOX 订阅导入的）都在 customAPIs 里
+        (getCustomAPIs() || []).forEach(c => { if (c && c.url) addHost(c.url); });
         return Array.from(hosts).sort().join(',');
     }
 
@@ -3617,6 +3628,34 @@
             btn.onclick = () => goView(btn.dataset.nav);
         });
     }
+
+    // 图片加载兜底：① 直连失败 → 改走代理（带签名）；② 代理失败 → 用当前分钟重签一次
+    // （懒加载到几分钟后才请求时 t 已过期）；③ 还不行就放弃，绝不循环。
+    window.__velioraReproxy = (target) => proxiedImageUrl(target);
+    document.addEventListener('error', (e) => {
+        const img = e.target;
+        if (!img || img.tagName !== 'IMG') return;
+        const src = img.getAttribute('src') || '';
+        if (!/^https?:\/\//i.test(src)) return;
+        const marker = '/proxy/';
+        const at = src.indexOf(marker);
+
+        if (at < 0) {
+            if (img.dataset.viaProxy) return;
+            img.dataset.viaProxy = '1';
+            const via = window.__velioraReproxy(src);
+            if (via && via !== src) img.src = via;
+            return;
+        }
+        if (img.dataset.freshTried) return;
+        img.dataset.freshTried = '1';
+        let target = '';
+        try { target = decodeURIComponent(src.slice(at + marker.length).split('?')[0]); }
+        catch (err) { return; }
+        if (!/^https?:\/\//i.test(target)) return;
+        const fresh = window.__velioraReproxy(target);
+        if (fresh && fresh !== src) img.src = fresh;
+    }, true);
 
     function boot() {
         loadHome();

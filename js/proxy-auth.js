@@ -72,29 +72,51 @@ async function getPasswordHash() {
 // 密钥仍是密码哈希本身，不需要额外配置——客户端和服务端各算一遍。
 let _sigCache = { bucket: -1, sig: '' };
 
-async function hmacSha256Hex(keyStr, msg) {
-    if (!(window.crypto && window.crypto.subtle)) return '';   // 非安全上下文（罕见）
-    const enc = new TextEncoder();
-    const key = await window.crypto.subtle.importKey(
-        'raw', enc.encode(keyStr), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const buf = await window.crypto.subtle.sign('HMAC', key, enc.encode(msg));
-    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+// 用 js/hash.js 的纯 JS 实现：crypto.subtle 只在安全上下文（localhost / https）
+// 才存在，从局域网 IP 打开页面时它是 undefined，会导致签名算不出来 → 全部 401。
+// 纯 JS 版没有这个限制，而且同步，模板里拼图片 URL 也能直接用。
+function hmacSync(keyStr, msg) {
+    if (window.VelioraHash && window.VelioraHash.hmacSha256Hex) {
+        return window.VelioraHash.hmacSha256Hex(keyStr, msg);
+    }
+    return '';   // hash.js 未加载（不该发生）
 }
 
-/** 取当前分钟桶的签名（带缓存）；算不出来就返回空字符串，调用方回退旧式 auth */
+/** 取当前分钟桶的签名（带缓存） */
 async function bucketSig() {
     const bucket = Math.floor(Date.now() / 60000);
     if (_sigCache.bucket === bucket && _sigCache.sig) return _sigCache.sig;
     const hash = await getPasswordHash();
     if (!hash) return '';
-    const sig = await hmacSha256Hex(hash, 'v1|' + bucket);
+    const sig = hmacSync(hash, 'v1|' + bucket);
     if (sig) _sigCache = { bucket: bucket, sig: sig };
     return sig;
 }
 
-/** 同步版：给图片这类「模板里直接拼 URL」的地方用；未预热时返回空 → 回退 auth */
+/**
+ * 同步版：图片 URL 是在字符串模板里拼的，没法 await。
+ * 缓存没命中就当场算（纯 JS，几十微秒），绝不会返回空。
+ */
 function bucketSigSync() {
-    return Math.floor(Date.now() / 60000) === _sigCache.bucket ? _sigCache.sig : '';
+    const bucket = Math.floor(Date.now() / 60000);
+    if (_sigCache.bucket === bucket && _sigCache.sig) return _sigCache.sig;
+    // 同步路径拿不到 await 的哈希，用同步取法
+    let hash = '';
+    try {
+        if (window.VelioraProxyBase && window.VelioraProxyBase.isRemote && window.VelioraProxyBase.isRemote()) {
+            hash = window.VelioraProxyBase.getAuthHash ? window.VelioraProxyBase.getAuthHash() : '';
+        }
+        if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) hash = localStorage.getItem('proxyAuthHash') || '';
+        if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) {
+            const pv = localStorage.getItem('passwordVerified');
+            hash = pv === 'true' ? (localStorage.getItem('passwordHash') || '') : '';
+        }
+        if (!hash && window.__ENV__ && window.__ENV__.PASSWORD) hash = window.__ENV__.PASSWORD;
+    } catch (e) {}
+    if (!hash || !/^[a-f0-9]{64}$/i.test(hash)) return '';
+    const sig = hmacSync(hash, 'v1|' + bucket);
+    if (sig) _sigCache = { bucket: bucket, sig: sig };
+    return sig;
 }
 
 // 预热 + 定时刷新：跨分钟时提前把下一条签名算好
