@@ -1388,6 +1388,40 @@
 
     // 复用主项目 searchByAPIAndKeyWord（js/search.js：支持自定义源与多页抓取），多源合并。
     // onBatch：每个源一回来就把它拿到的条目送出去（流式渲染），不再等最慢的源。
+    // 搜索时打几个源：先出结果比穷举所有源重要得多（20 个源里大半要等超时）。
+    // 可在设置页切换：快速（3）/ 均衡（6）/ 全部。想看更多源也可以进详情页切「播放源」。
+    const SEARCH_SRC_MODES = [
+        { key: 'fast',     n: 3, label: '快速 3 个源' },
+        { key: 'balanced', n: 6, label: '均衡 6 个源' },
+        { key: 'all',      n: 0, label: '全部源' },
+    ];
+    const SEARCH_SRC_KEY = 'searchSourceMode';
+
+    function searchSrcMode() {
+        let k = null;
+        try { k = localStorage.getItem(SEARCH_SRC_KEY); } catch (e) {}
+        return SEARCH_SRC_MODES.find(m => m.key === k) || SEARCH_SRC_MODES[0];
+    }
+
+    function setSearchSrcMode(key) {
+        try { localStorage.setItem(SEARCH_SRC_KEY, key); } catch (e) {}
+    }
+
+    function searchSrcLimit() {
+        const n = searchSrcMode().n;
+        return n > 0 ? n : Infinity;
+    }
+
+    /** 按健康度排序：有体检记录的越快越前，没测过的居中，判死的排最后 */
+    function rankSourcesByHealth(list) {
+        return list.slice().sort((a, b) => {
+            const sa = healthScore(a), sb = healthScore(b);
+            const wa = sa === null ? 5e5 : sa;
+            const wb = sb === null ? 5e5 : sb;
+            return wa - wb;
+        });
+    }
+
     async function searchAll(query, signal, onBatch) {
         // 正在冷却的源直接跳过，连请求都不发。
         // 安全阀：若健康源一个不剩（多半是本机断网导致集体误判），就全部放行，
@@ -1398,6 +1432,8 @@
             if (healthy.length) sources = healthy;
         }
         if (!sources.length) return [];
+        // 只取健康度最好的前 N 个（N 由设置页的搜索模式决定），几秒内先出结果
+        sources = rankSourcesByHealth(sources).slice(0, searchSrcLimit());
         const results = await Promise.all(sources.map(async src => {
             const list = await searchByAPIAndKeyWord(src, query, signal).catch(() => []);
             const usable = applyYellowFilter(list);
@@ -1490,11 +1526,21 @@
             groups.get(key).push(item);
         });
         groups.forEach(items => {
-            const rep = items.find(i => i.vod_pic) || items[0];
+            // 多源命中时用最健康的那个做代表（封面/清晰度/备注都取它的），
+            // 这样点进去默认落在能播的源上，而不是随机某个半死的源
+            const ranked = items.slice().sort((a, b) => {
+                const sa = healthScore(a.source_code || '');
+                const sb = healthScore(b.source_code || '');
+                const wa = sa === null ? 5e5 : sa, wb = sb === null ? 5e5 : sb;
+                return wa - wb;
+            });
+            const rep = ranked.find(i => i.vod_pic) || ranked[0];
             const tile = document.createElement('div');
             tile.className = 'tv-tile portrait focusable';
             const title = (rep.vod_name || '').replace(/"/g, '&quot;');
-            const badge = items.length > 1 ? items.length + ' 个源' : (rep.source_name || '');
+            const allDead = items.every(i => healthScore(i.source_code || '') === Infinity);
+            const badge = allDead ? '源不可用'
+                : (items.length > 1 ? items.length + ' 个源' : (rep.source_name || ''));
             const quality = bestQualityOf(items);
             const subParts = [];
             if (quality) subParts.push(`<span class="q-badge">${quality}</span>`);
@@ -1505,7 +1551,7 @@
                     <img src="${proxyImg(rep.vod_pic)}" loading="lazy"
                          onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';this.parentElement.classList.add('noimg');">
                     <div class="fallback" style="display:none">${title}</div>
-                    <div class="badge" style="color:#9cc2ff">${badge}</div>
+                    <div class="badge" style="color:${allDead ? '#ff7b76' : '#9cc2ff'}">${badge}</div>
                     <div class="cap"><div class="cap-title">${title}</div>${sub ? `<div class="cap-sub">${sub}</div>` : ''}</div>
                 </div>`;
             tile.onclick = () => openDetail(items, 0);
@@ -1581,7 +1627,13 @@
 
     function sourceTabHtml(r, quality, speed, on, index) {
         const base = r.source_name || '源' + (index + 1);
+        // 剧集数是最强的“能不能看”信号：0 集=这个源搜到了片子但拉不到播放列表
+        const n = state.detail && state.detail.epCount
+            ? state.detail.epCount[r.source_code || ''] : undefined;
+        const epBadge = n === 0 ? ' <span class="s-badge slow">无剧集</span>'
+            : (typeof n === 'number' && n > 0 ? ` <span class="s-badge fast">${n}集</span>` : '');
         const label = esc(base)
+            + epBadge
             + (quality ? ` <span class="q-badge">${quality}</span>` : '')
             + (speed ? ` <span class="s-badge ${speed.cls}">${esc(speed.text)}</span>` : '')
             + (r.vod_remarks ? ' · ' + esc(r.vod_remarks) : '');
@@ -1730,6 +1782,9 @@
             waitFor: (preferSource && sources.includes(preferSource)) ? preferSource : '',
             probeQuality: {},   // source_code -> 探测到的清晰度标签
             probeSpeed: {},      // source_code -> 分片测速 bytes/s（0 = 未知）
+            epCount: {},         // source_code -> 剧集数（undefined=未探测，0=该源没有剧集）
+            epCache: {},         // source_code -> /api/detail 原始响应（预取的结果直接复用）
+            userPicked: false,   // 用户是否手动点过源标签（点过就不再自动切源）
         };
         // 先用豆瓣信息占位，剧集区等首个源返回后填充
         document.getElementById('detailPoster').src = proxyImg(hdCover(cover) || '');
@@ -1748,8 +1803,8 @@
                 const li = d.pendingSources.indexOf(sourceLabel(src));
                 if (li >= 0) d.pendingSources.splice(li, 1);
                 const usable = applyYellowFilter(list || []);
-                const exact = usable.filter(i => (i.vod_name || '').trim() === (title || '').trim());
-                if (exact.length) addDetailResults(exact);
+                const exact = usable.filter(i => titleMatches(i.vod_name, title));
+                if (exact.length) { addDetailResults(exact); prefetchEpCounts(token); }
                 else d.fuzzy.push(...usable);
                 // 全部源返回后仍无精确结果 → 回退到模糊结果（与原 searchAll 行为一致）
                 if (!d.pendingSources.length && !d.results.length) {
@@ -1791,9 +1846,11 @@
         abortQualityProbe();
         if (detailAbort) { detailAbort.abort(); detailAbort = null; }   // 从搜索结果进来：停掉按标题搜索
         state.detail = { results, selectedIdx: idx, doubanCover: doubanCover || '', pendingSources: [], fuzzy: [],
-                         resumeIndex: -1, preferSource: '', waitFor: '', probeQuality: {} };
+                         resumeIndex: -1, preferSource: '', waitFor: '', probeQuality: {}, probeSpeed: {},
+                         epCount: {}, epCache: {}, userPicked: false };
         goView('detail');
         renderSourceTabs();
+        prefetchEpCounts(detailToken);
         await loadEpisodes(idx);
     }
 
@@ -1818,6 +1875,7 @@
                 // 已选中的源再按一次 OK 就直接开播；原来会重新拉一遍同一个源的剧集，
                 // 界面上看着像没反应（详情页打开后焦点默认就停在这里）
                 if (on) { playFromDetail(); return; }
+                if (state.detail) state.detail.userPicked = true;   // 用户自己选了，别再自动切
                 state.detail.selectedIdx = i;
                 renderSourceTabs();
                 loadEpisodes(i);
@@ -1840,6 +1898,87 @@
         }
     }
 
+    /** 构造 /api/detail 的查询串；自定义源与 player.js 同约定 */
+    function detailParamsFor(r) {
+        let p = '&source=' + encodeURIComponent(r.source_code || '');
+        if ((r.source_code || '').startsWith('custom_')) {
+            const c = getCustomApiInfo(r.source_code.replace('custom_', ''));
+            if (!c) return null;
+            p = '&customApi=' + encodeURIComponent(c.url) +
+                (c.detail ? '&customDetail=' + encodeURIComponent(c.detail) : '') +
+                '&source=custom';
+        }
+        return p;
+    }
+
+    /**
+     * 并行预取所有源的剧集列表，只为拿到“这个源有几集”。
+     * 用户以前得挨个点标签才知道哪个源是空的——这就是“不知道该选哪个”的根源。
+     * 现在点进详情后几秒内所有标签自带集数，且自动选中第一个真有剧集的源。
+     */
+    async function prefetchEpCounts(token) {
+        const d = state.detail;
+        if (!d) return;
+        d.epCount = d.epCount || {};
+        d.epCache = d.epCache || {};
+        const todo = d.results.filter(r => d.epCount[r.source_code || ''] === undefined);
+        if (!todo.length) return;
+        let i = 0;
+        const worker = async () => {
+            while (i < todo.length) {
+                const r = todo[i++];
+                if (token !== detailToken) return;
+                const key = r.source_code || '';
+                const params = detailParamsFor(r);
+                if (!params) { d.epCount[key] = 0; continue; }
+                let eps = [];
+                try {
+                    const ctrl = new AbortController();
+                    const tm = setTimeout(() => ctrl.abort(), 6000);
+                    const res = await fetch(`/api/detail?id=${encodeURIComponent(r.vod_id)}${params}`,
+                        { signal: ctrl.signal });
+                    clearTimeout(tm);
+                    const data = await res.json();
+                    if (token !== detailToken) return;
+                    d.epCache[key] = data;                 // 顺手缓存，选中时不用再请求一遍
+                    eps = (data && data.episodes) || [];
+                } catch (e) {
+                    if (token !== detailToken) return;
+                }
+                d.epCount[key] = eps.length;
+                onEpCountReady(token);
+            }
+        };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+    }
+
+    /** 某个源的集数探到了：刷新标签，必要时自动切到真有剧集的源 */
+    function onEpCountReady(token) {
+        if (token !== detailToken) return;
+        const d = state.detail;
+        if (!d) return;
+        renderSourceTabs();
+        if (d.userPicked) return;                      // 用户自己选过了，尊重他
+        const curN = d.results[d.selectedIdx]
+            ? (d.epCount[d.results[d.selectedIdx].source_code || ''] || 0) : 0;
+        if (curN > 0) return;                          // 当前源本来就有剧集
+        const pending = d.results.some(x => d.epCount[x.source_code || ''] === undefined);
+        const better = d.results.findIndex(x => (d.epCount[x.source_code || ''] || 0) > 0);
+        if (!pending && better < 0 && !d.allEmptyWarned) {
+            // 每个源都搜到了这部片、但谁也给不出播放列表：说清楚，别让人以为卡住了
+            d.allEmptyWarned = true;
+            document.getElementById('detailDesc').textContent =
+                '这部片在 ' + d.results.length + ' 个源里都有条目，但没有一个能给出播放列表。' +
+                '可以换别的源再试，或在搜索页换一部同名影片。';
+            toast('所有源都没有播放列表');
+        }
+        if (better < 0 || better === d.selectedIdx) return;
+        d.selectedIdx = better;
+        renderSourceTabs();
+        loadEpisodes(better);
+        toast('已自动切到有剧集的源：' + sourceLabel(d.results[better].source_code));
+    }
+
     async function loadEpisodes(idx) {
         const r = state.detail.results[idx];
         const token = detailToken;
@@ -1847,17 +1986,14 @@
         const wrap = document.getElementById('episodes');
         wrap.innerHTML = `<div style="grid-column:1/-1;color:var(--text-dim)">加载剧集…</div>`;
         try {
-            // 自定义源与 player.js 同约定：source=custom + customApi=地址
-            let apiParams = '&source=' + encodeURIComponent(r.source_code || '');
-            if ((r.source_code || '').startsWith('custom_')) {
-                const c = getCustomApiInfo(r.source_code.replace('custom_', ''));
-                if (!c) throw new Error('自定义源信息不存在');
-                apiParams = '&customApi=' + encodeURIComponent(c.url) +
-                    (c.detail ? '&customDetail=' + encodeURIComponent(c.detail) : '') +
-                    '&source=custom';
-            }
-            const res = await fetch(`/api/detail?id=${encodeURIComponent(r.vod_id)}${apiParams}`);
-            const data = await res.json();
+            const apiParams = detailParamsFor(r);
+            if (!apiParams) throw new Error('自定义源信息不存在');
+            // 预取阶段已经拉过就直接用，避免同一次点击打两遍源站
+            const cached = state.detail.epCache && state.detail.epCache[r.source_code || ''];
+            const data = cached || await (async () => {
+                const res = await fetch(`/api/detail?id=${encodeURIComponent(r.vod_id)}${apiParams}`);
+                return res.json();
+            })();
             // 期间已切换到其他源/其他详情，丢弃过期响应
             if (token !== detailToken || state.detail.selectedIdx !== idx) return;
             const episodes = data.episodes || [];
@@ -2559,6 +2695,39 @@
         }
     }
 
+    // ---------- 源健康分（体检结果持久化）----------
+    // 体检以前只弹一次结果就没了，下次照样不知道哪个源能用。
+    // 存下来后：源列表直接显示延迟、可一键只留健康源、搜索结果优先用健康源。
+    const HEALTH_KEY = 'sourceHealthV1';
+    const HEALTH_STALE_MS = 7 * 24 * 60 * 60 * 1000;   // 超过 7 天视为过期
+
+    function getHealthMap() {
+        try { return JSON.parse(localStorage.getItem(HEALTH_KEY) || '{}') || {}; }
+        catch (e) { return {}; }
+    }
+
+    function saveHealth(key, rec) {
+        const m = getHealthMap();
+        m[key] = Object.assign({ ts: Date.now() }, rec);
+        try { localStorage.setItem(HEALTH_KEY, JSON.stringify(m)); } catch (e) {}
+    }
+
+    /** 健康分：越小越好；未体检=null；体检失败=Infinity */
+    function healthScore(key) {
+        const h = getHealthMap()[key];
+        if (!h) return null;
+        if (Date.now() - (h.ts || 0) > HEALTH_STALE_MS) return null;
+        return h.ok ? (h.ms || 0) : Infinity;
+    }
+
+    function healthBadge(key) {
+        const h = getHealthMap()[key];
+        if (!h || Date.now() - (h.ts || 0) > HEALTH_STALE_MS) return '';
+        if (!h.ok) return ' ✘';
+        const ms = h.ms || 0;
+        return ms > 4000 ? ' 慢' : (ms > 1500 ? ' ' + (ms / 1000).toFixed(1) + 's' : ' 快');
+    }
+
     // 订阅源与手工源都落在 customAPIs，用 subscriptionId 区分：
     // 「自定义源」区只管手工源，订阅源在「TVBOX 订阅」区单独管理。
     function isManualCustom(api) { return !api || !api.subscriptionId; }
@@ -2596,13 +2765,37 @@
             setSelected([]);
             renderSettings();
         }, null, 'close'));
+        // 每次搜索打几个源：直接影响出结果速度，所以放在最显眼的位置
+        const mode = searchSrcMode();
+        act.appendChild(chipBtn('搜索' + mode.label, () => {
+            const i = SEARCH_SRC_MODES.findIndex(m => m.key === mode.key);
+            const next = SEARCH_SRC_MODES[(i + 1) % SEARCH_SRC_MODES.length];
+            setSearchSrcMode(next.key);
+            renderSrcChips();
+            toast(next.n ? '搜索改为' + next.label + '，出结果更快' : '搜索改为全部源，会更慢但更全');
+        }, mode.key === 'all' ? 'warn' : null, 'settings'));
+
+        // 源太多时的正解：先体检，再一键把坏的剔掉，别让人对着 20 个开关瞎勾
+        const checked = Object.keys(getHealthMap()).length;
+        if (checked) {
+            act.appendChild(chipBtn('只留健康源', () => {
+                const keep = getSelected().filter(k => {
+                    const sc = healthScore(k);
+                    return sc === null || sc !== Infinity;    // 没体检过的保留，坏源剔除
+                });
+                const dropped = getSelected().length - keep.length;
+                setSelected(keep);
+                renderSettings();
+                toast(dropped ? `已剔除 ${dropped} 个不可用源` : '当前选中的源都是健康的');
+            }, null, 'shield'));
+        }
 
         const box = document.getElementById('srcChips');
         box.innerHTML = '';
         entries.forEach(([key, site]) => {
             if (site.adult && (typeof HIDE_BUILTIN_ADULT_APIS !== 'undefined') && HIDE_BUILTIN_ADULT_APIS) return;
             box.appendChild(chipBtn(
-                site.name + (site.adult ? ' ⚠18+' : ''),
+                site.name + healthBadge(key) + (site.adult ? ' ⚠18+' : ''),
                 () => toggleSource(key),
                 sel.has(key) ? 'on' : '',
                 sel.has(key) ? 'check' : null));
@@ -2670,6 +2863,46 @@
      * 源体检：对每个已选源发一次真实搜索，报告「结果条数 / 错误原因」。
      * 用于回答「为什么加了源还是搜不到」——区分网络不通、鉴权失败、不支持搜索、无结果。
      */
+
+    // ---------- 片名归一化 ----------
+    // 豆瓣叫「小猪佩奇 第八季」，采集站常写「小猪佩奇第8季」「小猪佩奇 第8季 国语」。
+    // 严格字符串相等会让「明明有却一个都匹配不上」，所以比较前先归一化。
+    const CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+
+    function cnSeasonToDigits(t) {
+        return t.replace(/第([一二三四五六七八九十]{1,3})(?=[季部集])/g, (m, cn) => {
+            if (cn.length === 1) return '第' + (CN_NUM[cn] || cn);
+            if (cn === '十') return '第10';
+            if (cn[0] === '十') return '第1' + CN_NUM[cn[1]];               // 十一~十九
+            if (cn[1] === '十' && cn.length === 2) return '第' + CN_NUM[cn[0]] + '0';  // 二十/三十
+            if (cn[1] === '十') return '第' + CN_NUM[cn[0]] + CN_NUM[cn[2]];           // 二十一
+            return m;
+        });
+    }
+
+    function normTitle(s) {
+        let t = String(s || '');
+        t = t.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));  // 全角数字
+        t = cnSeasonToDigits(t);
+        t = t.replace(/[\s\u3000]+/g, '');
+        // 去掉标点与括号本身（保留括号里的内容，否则「（第八季）」会被整段丢掉）
+        t = t.replace(/[()（）【】\[\]〈〉《》·・:：\-—_.,，。!！?？'"“”‘’、|\/\\]/g, '');
+        // 去掉与片名无关的版本后缀
+        t = t.replace(/(国语|粤语|普通话|中文字幕|中字|高清|超清|蓝光|完整版|未删减|无删减|全集|连载|更新至第?\d+[集话期]?)/g, '');
+        return t.toLowerCase();
+    }
+
+    /** 两个片名是否指同一部片：归一化后相等，或仅差一个「第 N 季/部/集」 */
+    function titleMatches(a, b) {
+        const na = normTitle(a), nb = normTitle(b);
+        if (!na || !nb) return false;
+        if (na === nb) return true;
+        const long = na.length >= nb.length ? na : nb;
+        const short = na.length >= nb.length ? nb : na;
+        if (long.startsWith(short) && /^第\d+[季部集]$/.test(long.slice(short.length))) return true;
+        return false;
+    }
+
     async function healthCheckSources() {
         const keys = getSources();
         if (!keys.length) { toast('没有已选中的源'); return; }
@@ -2689,15 +2922,15 @@
                 if (i >= keys.length) return;
                 if (loadingCancelled(gen)) return;
                 const k = keys[i];
-                const isCustom = k.startsWith('custom_');
-                const obj = isCustom ? (getCustomAPIs()[+k.slice(7)] || {}) : ((window.API_SITES || {})[k] || {});
+                const obj = sourceObjOf(k);
                 const name = obj.name || k;
-                const base = isCustom ? obj.url : obj.api;
+                const base = sourceBaseOf(k);
                 if (!base) { rows[i] = [name, '✘ 源地址缺失']; continue; }
                 const left = BUDGET_MS - (Date.now() - t0);
                 if (left <= 500) { rows[i] = [name, '— 跳过（本轮超预算）']; continue; }
                 const r = await probeOneSource(base, q, Math.min(PER_TIMEOUT, left));
                 rows[i] = r.ok ? [name, '✔ ' + r.n + ' 条 · ' + r.ms + 'ms'] : [name, '✘ ' + r.msg];
+                saveHealth(k, { ok: !!r.ok, ms: r.ms || 0, n: r.n || 0, msg: r.msg || '' });
                 done++;
                 if (!loadingCancelled(gen)) {
                     showLoading('正在体检 ' + done + '/' + keys.length + ' 个源…');
@@ -2717,7 +2950,22 @@
             }).join('') +
             '<div style="margin-top:0.8em;color:var(--text-dim);font-size:0.85em">经 ' +
             (isRemoteProxy() ? '远程代理' : '本机代理') + ' · 关键词「' + esc(q) + '」</div></div>';
+        renderSettings();   // 让源列表上的健康标记立刻生效
         await optGate.open(html, [{ text: '关闭', value: true }]);
+    }
+
+    /** 取源的配置对象（内置源在 API_SITES，自定义源在 customAPIs） */
+    function sourceObjOf(key) {
+        if (String(key).startsWith('custom_')) {
+            return getCustomAPIs()[+String(key).slice(7)] || {};
+        }
+        return (window.API_SITES || {})[key] || {};
+    }
+
+    /** 取源的接口基地址 */
+    function sourceBaseOf(key) {
+        const obj = sourceObjOf(key);
+        return String(key).startsWith('custom_') ? (obj.url || '') : (obj.api || '');
     }
 
     async function probeOneSource(base, q, timeoutMs) {
