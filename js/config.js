@@ -159,12 +159,16 @@ function setProxyAuthHash(hash) {
  * 探测代理端点是否通：请求一个体积极小、且不含任何采集源地址的公开接口。
  * 返回 { ok, ms, status, error }。
  */
-async function probeProxyBase(base, timeoutMs) {
+async function probeProxyBase(base, timeoutMs, probeTarget) {
     // 传空/不传 = 测「实际请求链路」（APK 里是同源 /proxy/，由原生转发）
     const root = (base === '' || base === undefined || base === null)
         ? PROXY_URL
         : (normalizeProxyBase(base) || PROXY_URL);
-    const target = root + encodeURIComponent('https://api.github.com/zen');
+    // 探测目标默认用豆瓣接口：它一定在服务端白名单里（如果配了白名单），
+    // 且国内可达。以前写死 api.github.com —— 一旦启用了目标白名单，
+    // github 会被 403，界面却报成「鉴权失败：请先设置密码」，误导性极强。
+    const probeUrl = probeTarget || 'https://movie.douban.com/j/search_tags?type=movie';
+    const target = root + encodeURIComponent(probeUrl);
     const ctrl = new AbortController();
     const timer = setTimeout(function () { ctrl.abort(); }, timeoutMs || 8000);
     const t0 = Date.now();
@@ -174,8 +178,16 @@ async function probeProxyBase(base, timeoutMs) {
             : target;
         const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
         const ms = Date.now() - t0;
-        if (!res.ok) return { ok: false, ms: ms, status: res.status, error: 'HTTP ' + res.status };
-        return { ok: true, ms: ms, status: res.status, error: null };
+        if (!res.ok) {
+            // 把服务端的错误原文带出来：是「签名无效」还是「域名不在白名单」，一眼能分辨
+            let detail = '';
+            try {
+                const txt = await res.text();
+                try { detail = JSON.parse(txt).error || ''; } catch (e2) { detail = txt; }
+            } catch (e2) {}
+            return { ok: false, ms: ms, status: res.status, error: 'HTTP ' + res.status, detail: (detail || '').slice(0, 80) };
+        }
+        return { ok: true, ms: ms, status: res.status, error: null, detail: '' };
     } catch (e) {
         return { ok: false, ms: Date.now() - t0, status: 0, error: (e && e.name === 'AbortError') ? '超时' : ((e && e.message) || '请求失败') };
     } finally {

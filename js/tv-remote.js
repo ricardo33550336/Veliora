@@ -2746,10 +2746,18 @@
 
         box.appendChild(chipBtn('测试代理连通', async () => {
             toast('正在测试代理端点…');
-            const r = await window.VelioraProxyBase.probe('', 8000);
-            if (r.ok) toast('代理正常：' + r.ms + 'ms（经 ' + (remote ? '远程服务器' : '本机') + '）');
-            else if (r.status === 401 || r.status === 403) toast('代理鉴权失败：请先设置代理密码');
-            else toast('代理不可用：' + r.error + (remote ? '，检查地址与服务器状态' : ''));
+            // 用「真实采集源接口」当探测目标：白名单开着时也只有它能通
+            const probeTarget = (() => {
+                const k = getSources()[0];
+                const base = k ? sourceBaseOf(k) : '';
+                if (!base) return '';
+                return base.replace(/\/$/, '') + '/?ac=videolist&wd=' + encodeURIComponent('爱情');
+            })();
+            const r = await window.VelioraProxyBase.probe('', 8000, probeTarget || undefined);
+            if (r.ok) { toast('代理正常：' + r.ms + 'ms（经 ' + (remote ? '远程服务器' : '本机') + '）'); return; }
+            if (r.status === 401) toast('鉴权失败：' + (r.detail || '代理密码不对，请重新输入'));
+            else if (r.status === 403) toast('代理拒绝：' + (r.detail || '目标域名不在服务器白名单'));
+            else toast('代理不可用：' + r.error + (r.detail ? ' · ' + r.detail : '') + (remote ? '，检查地址与服务器状态' : ''));
         }, null, 'check'));
 
         // 白名单：让代理只能抓你自己的采集站。密码万一泄露也当不了梯子。
