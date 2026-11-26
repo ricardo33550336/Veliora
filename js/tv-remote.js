@@ -2540,16 +2540,56 @@
      * 筛选条件 → 标签的映射：类型 > 地区 > 自定义标签，取第一个非空的当标签。
      * 豆瓣的 search_subjects 只认 tags + sort=recommend，没有 genres/countries 参数。
      */
-    function discoverSubjectsUrl(d) {
-        const tag = (d.genre || d.country || d.tags[0] || d.form || '热门');
-        const type = d.form === '电视剧' ? 'tv' : 'movie';
-        const limit = 20;
+    // 豆瓣「类型榜」接口的 type id（老接口，匿名可用且数据齐全）
+    const DISC_GENRE_TYPE = {
+        剧情: 11, 喜剧: 24, 动作: 5, 爱情: 13, 科幻: 17, 悬疑: 10, 惊悚: 19, 恐怖: 20,
+        犯罪: 3, 奇幻: 16, 冒险: 15, 战争: 22, 传记: 2, 历史: 4, 音乐: 14, 家庭: 28,
+    };
+
+    /**
+     * 发现页两类数据源，各有所长，按筛选条件路由：
+     *   选了「类型」→ 豆瓣类型榜 chart/top_list
+     *       因为 search_subjects 的类型标签大多已废（喜剧 0 条、恐怖 0 条、动作 2 条）
+     *   其它（地区 / 形态 / 排序）→ search_subjects，标签接口（华语/韩国/电影…都正常）
+     */
+    // 剧集只有这几个标签能用（实测：最新/经典/豆瓣高分 都是 0 条）
+    const TV_COUNTRY_TAG = {
+        中国大陆: '国产剧', 中国香港: '港剧', 韩国: '韩剧', 日本: '日剧', 美国: '美剧',
+    };
+
+    function discoverTagUrl(d) {
+        const isTV = d.form === '电视剧';
+        const type = isTV ? 'tv' : 'movie';
+        // 剧集不能拿「电视剧」当标签（会返回 0 条），只能用它的固定标签集
+        const tag = isTV
+            ? (TV_COUNTRY_TAG[d.country] || '热门')
+            : (d.country || d.tags[0] || d.form || '热门');
         return 'https://movie.douban.com/j/search_subjects' +
             '?type=' + type +
             '&tag=' + encodeURIComponent(tag) +
             '&sort=recommend' +
-            '&page_limit=' + limit +
-            '&page_start=' + d.pageStart;
+            '&page_limit=20&page_start=' + d.pageStart;
+    }
+
+    function discoverChartUrl(d, start, limit) {
+        const typeId = DISC_GENRE_TYPE[d.genre] || 11;
+        // 榜单只按评分排名，区间越宽越容易包含近年作品；排序在本地做
+        const interval = d.sort === 'S' ? '100:90' : '90:80';
+        return 'https://movie.douban.com/j/chart/top_list?type=' + typeId +
+            '&interval_id=' + interval +
+            '&action=&start=' + (start || 0) + '&limit=' + (limit || 100);
+    }
+
+    /** 榜单条目 → 卡片需要的字段（makeCard 用 title/cover/rate） */
+    function mapChartItem(x) {
+        return {
+            id: x.id,
+            title: x.title,
+            cover: x.cover_url,
+            rate: x.score,
+            url: x.url,
+            year: (x.release_date || '').slice(0, 4),
+        };
     }
 
     async function loadDiscover(append) {
@@ -2564,26 +2604,60 @@
             d.done = false;
             d.seen = new Set();
             document.getElementById('viewDiscover').scrollTop = 0;   // 新筛选从头看
-            gen = beginLoading('加载豆瓣推荐…');
+            gen = beginLoading(d.genre ? '加载豆瓣类型榜（' + d.genre + '）…' : '加载豆瓣推荐…');
         }
         try {
             // 豆瓣已对匿名访问 new_search_subjects 全面风控（返回「异常请求」），
-            // 加 Cookie/Referer/UA 都无效；而 search_subjects（标签维度）仍然正常。
-            // 所以发现页改走标签接口：把筛选条件映射成一个标签，排序固定 recommend。
-            const url = discoverSubjectsUrl(d);
-            const data = await fetchDoubanData(url);
-            // 已取消：结果直接丢弃，原来的网格内容保持不动
-            if (gen !== null && loadingCancelled(gen)) return;
-            // 去重（豆瓣分页偶有条目重叠）
-            // 新接口返回 {subjects:[...]}；兼容旧接口的 {data:[...]}
-            const raw = (data && (data.subjects || data.data)) || [];
+            // 加 Cookie/Referer/UA 都无效。所以按条件走两个仍可用的老接口：
+            //   选了类型 → 类型榜（标签接口的类型标签大多已废）
+            //   其它     → 标签接口（地区/形态都正常）
+            // 类型榜只有电影；剧集/综艺的类型标签豆瓣已停用（实测 0 条）
+            const useChart = !!d.genre && d.form === '电影';
+            let raw;
+            if (useChart) {
+                // 榜单按评分排名，近年片往往在 100 名开外，所以一次拉 100 条到本地池，
+                // 排完序再分页展示（「最新上映」才可能看到 2023+ 的片）
+                if (!append) { d.chartPool = []; d.chartIdx = 0; d.chartFetched = 0; }
+                d.chartPool = d.chartPool || [];
+                d.chartIdx = d.chartIdx || 0;
+                if (d.chartIdx >= d.chartPool.length) {
+                    const data = await fetchDoubanData(discoverChartUrl(d, d.chartFetched || 0, 100));
+                    if (gen !== null && loadingCancelled(gen)) return;
+                    const batch = (Array.isArray(data) ? data : []).map(mapChartItem);
+                    if (d.sort === 'S') {
+                        batch.sort((a, b) => parseFloat(b.rate || 0) - parseFloat(a.rate || 0));
+                    } else if (d.sort === 'R') {
+                        batch.sort((a, b) => String(b.year || '').localeCompare(String(a.year || '')));
+                    }
+                    d.chartPool = d.chartPool.concat(batch);
+                    d.chartFetched = (d.chartFetched || 0) + 100;
+                }
+                raw = d.chartPool.slice(d.chartIdx, d.chartIdx + 20);
+                d.chartIdx += raw.length;
+            } else {
+                const data = await fetchDoubanData(discoverTagUrl(d));
+                if (gen !== null && loadingCancelled(gen)) return;
+                raw = (data && (data.subjects || data.data)) || [];
+            }
             const subs = raw.filter(it => {
                 const key = it.id || it.title;
                 if (!key || d.seen.has(key)) return false;
                 d.seen.add(key);
                 return true;
             });
-            if (!append) box.innerHTML = '';
+            if (!append) {
+                box.innerHTML = '';
+                // 明确告诉用户这次「哪个条件生效、哪个被忽略了」，别让人以为筛选坏了
+                const notes = [];
+                if (useChart && d.country) notes.push('类型榜不支持地区筛选，已忽略「' + d.country + '」');
+                if (!useChart && d.genre) notes.push('豆瓣已停用「' + d.form + ' · ' + d.genre + '」筛选，这里按「' + (d.country || d.form) + '」列出');
+                if (notes.length) {
+                    const tip = document.createElement('div');
+                    tip.style.cssText = 'grid-column:1/-1;color:var(--gold);font-size:.85em;padding:0 0 1vw';
+                    tip.textContent = notes.join('；');
+                    box.appendChild(tip);
+                }
+            }
             if (!subs.length) {
                 d.done = true;
                 if (!append) {
@@ -2591,7 +2665,7 @@
                 } else toast('已加载全部内容');
                 return;
             }
-            d.pageStart += 20;
+            if (!useChart) d.pageStart += 20;
             subs.forEach(item => box.appendChild(makeCard(item, true)));
             if (box.children.length >= DISC_MAX_ITEMS) {
                 d.done = true;
