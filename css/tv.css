@@ -288,7 +288,16 @@ img { -webkit-user-drag: none; }
 .chip.focused { background: #fff; color: #000; transform: scale(1.05); box-shadow: 0 0 0 3px var(--focus-ring); }
 
 /* ============================ 继续观看卡片 ============================ */
-.tv-tile .thumb.cw { position: relative; min-width: 1px; min-height: 1px; background: linear-gradient(135deg, #2c2c2c, #171717); }
+/* 继续观看/历史卡片的封面与文字全是绝对定位，卡片自身没有流内内容撑高。
+   电视盒子的系统 WebView 常是 Chrome < 88，不支持 aspect-ratio：那时 .thumb 高度会是 0，
+   只剩底部 5px 进度条和聚焦白边可见（看起来就是「白条」或「0.5cm 的一条颜色」）。
+   于是用 padding-top 百分比撑出 2:3 海报比例 —— 百分比 padding 按宽度计算，所有 WebView 都支持。
+   在支持 aspect-ratio 的新浏览器上结果一致（同为 150% 宽度高）。 */
+.tv-tile .thumb.cw {
+    position: relative; min-width: 1px;
+    height: 0; padding-bottom: 150%; aspect-ratio: auto;
+    background: linear-gradient(135deg, #2c2c2c, #171717);
+}
 .thumb.cw .cw-cover { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .thumb.cw .cw-fallback { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: none; align-items: center; justify-content: center; padding: 10%; color: var(--text-dim); background: #252525; text-align: center; font-size: clamp(12px,0.95vw,16px); font-weight: 700; }
 .thumb.cw.cover-error .cw-fallback, .thumb.cw:not(.has-cover) .cw-fallback { display: flex; }
@@ -306,13 +315,13 @@ img { -webkit-user-drag: none; }
 
 /* ============================ 观看历史页 ============================ */
 .history-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(max(180px, 13vw), 1fr));
-    /* 历史卡片使用稳定的竖版海报尺寸，避免旧电视 WebView 把 aspect-ratio 计算成小横条 */
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    /* 行距和顶部留白要吃得下聚焦放大后的海报；列宽避免电视上出现过多小卡片 */
     gap: 3vw 1.4vw; align-content: start; padding: 2.6vw 2px 5vh;
 }
+/* 历史页列宽：按屏宽自适应，电视上每行 5~7 张海报。
+   卡片高度由 .thumb.cw 的 padding-bottom:150% 决定，不依赖 aspect-ratio */
 .history-grid .tv-tile { width: 100%; min-width: 0; }
-.history-grid .tv-tile .thumb { height: min(42vh, 30vw); aspect-ratio: 2 / 3; }
-.history-grid .tv-tile.portrait .thumb { aspect-ratio: 2 / 3; }
 .history-empty { grid-column: 1 / -1; padding: 6vh 0; text-align: center; color: var(--text-dim); font-size: clamp(14px,1.15vw,19px); }
 
 /* ============================ 发现页筛选浮层 ============================ */
