@@ -314,7 +314,11 @@
     // getBoundingClientRect 每次读都会触发一次整排（十几张卡）的强制布局。
     // 缓存在元素上，只在窗口尺寸变化时作废 —— 这是按键路径上最后一处强制回流。
     let metricsEpoch = 0;
-    window.addEventListener('resize', () => { metricsEpoch++; });
+    window.addEventListener('resize', () => {
+        metricsEpoch++;
+        // 历史卡片高度是按实测宽度写死的像素值，视口变化后要重算
+        if (state.view === 'history') sizeHistoryCards();
+    });
     function trackMetrics(track) {
         if (track._metrics && track._metricsEpoch === metricsEpoch &&
             track._metricsCount === track.children.length) {
@@ -770,6 +774,39 @@
         };
     }
 
+    // 历史卡片高度：不相信任何 CSS 特性（电视 WebView 对 aspect-ratio / min() / 百分比 padding
+    // 的支持都很不可靠），直接量卡片实际宽度，写内联像素高度。
+    // 子元素全是 inset:0 绝对定位，容器一旦有像素高度就会自己铺满。
+    function sizeHistoryCards() {
+        const grid = document.getElementById('historyGrid');
+        if (!grid) return;
+        const tiles = grid.querySelectorAll('.tv-tile');
+        for (let i = 0; i < tiles.length; i++) {
+            const thumb = tiles[i].querySelector('.thumb');
+            if (!thumb) continue;
+            const w = thumb.getBoundingClientRect().width;
+            if (!w) continue;
+            thumb.style.paddingBottom = '0';
+            thumb.style.height = Math.round(w * 1.5) + 'px';
+        }
+    }
+
+    // 临时诊断：把真实渲染尺寸写到历史页上，便于用户发回现场数据
+    function historyDebugLine() {
+        const grid = document.getElementById('historyGrid');
+        const first = grid && grid.querySelector('.tv-tile .thumb');
+        const r = first ? first.getBoundingClientRect() : null;
+        const css = [...document.querySelectorAll('link[rel="stylesheet"]')]
+            .map(l => l.getAttribute('href')).join(' ');
+        const supports = (window.CSS && CSS.supports)
+            ? ['2 / 3', '2/3'].map(v => CSS.supports('aspect-ratio', v)).join('/') : 'noSupportApi';
+        return '调试 视口 ' + window.innerWidth + 'x' + window.innerHeight +
+            ' dpr' + (window.devicePixelRatio || 1) +
+            ' 卡 ' + (r ? Math.round(r.width) + 'x' + Math.round(r.height) : '无') +
+            ' aspect-ratio ' + supports +
+            ' | ' + css;
+    }
+
     function renderHistoryView() {
         const grid = document.getElementById('historyGrid');
         grid.innerHTML = '';
@@ -785,6 +822,17 @@
             grid.appendChild(card);
             if (!item.vod_pic) backfillHistoryCover(item, card);
         });
+        // 布局完成后再量宽高：立刻算会错到 0，用 rAF + 一次延迟兜底
+        requestAnimationFrame(sizeHistoryCards);
+        setTimeout(sizeHistoryCards, 60);
+        setTimeout(sizeHistoryCards, 400);
+
+        const dbg = document.createElement('div');
+        dbg.id = 'historyDebug';
+        dbg.style.cssText = 'grid-column:1/-1;color:#7a7a7a;font-size:12px;padding:6px 0 0;' +
+            'word-break:break-all;line-height:1.5';
+        grid.appendChild(dbg);
+        setTimeout(() => { dbg.textContent = historyDebugLine(); }, 450);
     }
 
     function makeHistoryCard(item) {
@@ -841,6 +889,7 @@
                 img.src = proxyImg(hit.vod_pic);
                 thumb.classList.add('has-cover');
                 thumb.prepend(img);
+                sizeHistoryCards();
             }
         } catch (e) {}
     }
