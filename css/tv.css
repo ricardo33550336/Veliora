@@ -306,12 +306,13 @@ img { -webkit-user-drag: none; }
 
 /* ============================ 观看历史页 ============================ */
 .history-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(max(140px, 10.5vw), 1fr));
-    /* 行距和顶部留白都要吃得下聚焦放大（1.32 倍）多出的高度：
-       行距不够会压住上排卡片底部的标题/进度文字，顶部留白不够首排卡片会盖到页面标题 */
-    gap: 4.5vw 1vw; align-content: start; padding: 3.2vw 2px 4vh;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(max(180px, 13vw), 1fr));
+    /* 历史卡片使用稳定的竖版海报尺寸，避免旧电视 WebView 把 aspect-ratio 计算成小横条 */
+    gap: 3vw 1.4vw; align-content: start; padding: 2.6vw 2px 5vh;
 }
 .history-grid .tv-tile { width: 100%; min-width: 0; }
+.history-grid .tv-tile .thumb { height: min(42vh, 30vw); aspect-ratio: 2 / 3; }
+.history-grid .tv-tile.portrait .thumb { aspect-ratio: 2 / 3; }
 .history-empty { grid-column: 1 / -1; padding: 6vh 0; text-align: center; color: var(--text-dim); font-size: clamp(14px,1.15vw,19px); }
 
 /* ============================ 发现页筛选浮层 ============================ */

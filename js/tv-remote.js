@@ -789,7 +789,7 @@
 
     function makeHistoryCard(item) {
         const tile = document.createElement('div');
-        tile.className = 'tv-tile focusable';
+        tile.className = 'tv-tile portrait focusable';
         const cover = normalizeHistoryCover(item.vod_pic);
         const pct = item.duration ? Math.min(100, Math.round((item.playbackPosition || 0) / item.duration * 100)) : 0;
         const epText = (Array.isArray(item.episodes) && item.episodes.length > 1)
