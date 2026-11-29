@@ -171,6 +171,7 @@ img { -webkit-user-drag: none; }
 /* 角标原来带 backdrop-filter: blur(4px)：屏上有几十个，每个都要回读背景再模糊，
    是电视上最贵的效果之一。12px 小字号看不出虚化差别，改用不透明度更高的纯色底 */
 .tv-tile .badge { position: absolute; top: 9px; left: 9px; background: rgba(0,0,0,0.78); color: var(--gold); font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 3px; }
+.tv-tile .episode-badge { position: absolute; top: 9px; right: 9px; background: rgba(0,0,0,0.82); color: #fff; font-size: 12px; font-weight: 700; padding: 3px 7px; border-radius: 3px; }
 /* 片名叠在海报底部：不少海报上没印片名（或只有外文），光看图认不出是哪部。
    叠在 .thumb 里而不是放到卡片下方，卡片高度不变，焦点放大时也不会压到下一排。
    渐变是静态背景，不带模糊，电视上不额外耗 GPU。封面加载失败时灰底已经写着片名，不再重复 */
@@ -287,8 +288,10 @@ img { -webkit-user-drag: none; }
 .chip.focused { background: #fff; color: #000; transform: scale(1.05); box-shadow: 0 0 0 3px var(--focus-ring); }
 
 /* ============================ 继续观看卡片 ============================ */
-.tv-tile .thumb.cw { background: linear-gradient(135deg, #2c2c2c, #171717); }
-.thumb.cw .cw-cover { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+.tv-tile .thumb.cw { position: relative; min-width: 1px; min-height: 1px; background: linear-gradient(135deg, #2c2c2c, #171717); }
+.thumb.cw .cw-cover { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb.cw .cw-fallback { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: none; align-items: center; justify-content: center; padding: 10%; color: var(--text-dim); background: #252525; text-align: center; font-size: clamp(12px,0.95vw,16px); font-weight: 700; }
+.thumb.cw.cover-error .cw-fallback, .thumb.cw:not(.has-cover) .cw-fallback { display: flex; }
 .cw-body { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 10% 9% 14%; gap: 5%; }
 /* 有封面时文字压深色渐变，保证可读；meta 也提亮一档 */
 .thumb.cw.has-cover .cw-body { background: linear-gradient(180deg, rgba(0,0,0,0) 25%, rgba(0,0,0,0.55) 62%, rgba(0,0,0,0.9) 100%); }

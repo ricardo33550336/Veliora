@@ -569,11 +569,11 @@
     //  4. 首页（豆瓣推荐，Netflix 横排）
     // ============================================================
     const HOME_ROWS = [
-        { title: '热门电影', type: 'movie', tag: '热门' },
-        { title: '热门剧集', type: 'tv', tag: '热门' },
-        { title: '豆瓣高分', type: 'movie', tag: '豆瓣高分' },
-        { title: '欧美精选', type: 'movie', tag: '欧美' },
-        { title: '综艺', type: 'tv', tag: '综艺' },
+        { title: '热门电影', type: 'movie', tag: '热门', mediaType: 'movie' },
+        { title: '热门剧集', type: 'tv', tag: '热门', mediaType: 'tv' },
+        { title: '豆瓣高分', type: 'movie', tag: '豆瓣高分', mediaType: 'movie' },
+        { title: '欧美精选', type: 'movie', tag: '欧美', mediaType: 'movie' },
+        { title: '综艺', type: 'tv', tag: '综艺', mediaType: 'tv' },
     ];
 
     async function loadHome() {
@@ -603,7 +603,7 @@
                 const subs = (data && data.subjects) || [];
                 if (!subs.length) { row.remove(); continue; }
 
-                subs.forEach(item => track.appendChild(makeCard(item)));
+                subs.forEach(item => track.appendChild(makeCard({ ...item, mediaType: cfg.mediaType })));
 
                 if (!heroSet && subs[0]) { setHero(subs[0]); heroSet = true; }
             } catch (err) {
@@ -646,6 +646,90 @@
         document.getElementById('heroInfo').onclick = open;
     }
 
+    const recommendedEpisodeCache = new Map();
+    const recommendedEpisodeInflight = new Map();
+    let recommendedEpisodeWorkers = 0;
+    const RECOMMENDED_EPISODE_TTL = 30 * 60 * 1000;
+
+    function updateRecommendedEpisodeBadge(tile, count) {
+        if (!tile || !tile.isConnected || !(count > 0)) return;
+        const thumb = tile.querySelector('.thumb');
+        if (!thumb) return;
+        let badge = thumb.querySelector('.episode-badge');
+        if (!badge) {
+            badge = document.createElement('div');
+            badge.className = 'episode-badge';
+            thumb.appendChild(badge);
+        }
+        badge.textContent = count + '集';
+        badge.hidden = false;
+    }
+
+    async function fetchRecommendedEpisodeCount(item) {
+        const title = String(item && item.title || '').trim();
+        if (!title) return 0;
+        const cacheKey = title;
+        const cached = recommendedEpisodeCache.get(cacheKey);
+        if (cached && Date.now() - cached.ts < RECOMMENDED_EPISODE_TTL) return cached.count;
+        if (recommendedEpisodeInflight.has(cacheKey)) return recommendedEpisodeInflight.get(cacheKey);
+
+        const task = (async () => {
+            const sources = rankSourcesByHealth(getSources()).slice(0, 2);
+            for (const source of sources) {
+                try {
+                    const results = await searchByAPIAndKeyWord(source, title);
+                    const match = (results || []).find(r => titleMatches(r.vod_name, title));
+                    if (!match || !match.vod_id) continue;
+                    const params = detailParamsFor(match);
+                    if (!params) continue;
+                    const ctrl = new AbortController();
+                    const timer = setTimeout(() => ctrl.abort(), 6000);
+                    try {
+                        const response = await fetch(`/api/detail?id=${encodeURIComponent(match.vod_id)}${params}`, { signal: ctrl.signal });
+                        if (!response.ok) continue;
+                        const data = await response.json();
+                        const count = Array.isArray(data && data.episodes) ? data.episodes.length : 0;
+                        if (count > 0) {
+                            recommendedEpisodeCache.set(cacheKey, { count, ts: Date.now() });
+                            return count;
+                        }
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                } catch (e) {
+                    // 推荐卡片的增强信息失败时静默降级，不能影响首页和发现页。
+                }
+            }
+            recommendedEpisodeCache.set(cacheKey, { count: 0, ts: Date.now() });
+            return 0;
+        })().finally(() => recommendedEpisodeInflight.delete(cacheKey));
+        recommendedEpisodeInflight.set(cacheKey, task);
+        return task;
+    }
+
+    function enqueueRecommendedEpisodeProbe(item, tile) {
+        const run = () => {
+            recommendedEpisodeWorkers++;
+            fetchRecommendedEpisodeCount(item).then(count => updateRecommendedEpisodeBadge(tile, count))
+                .finally(() => {
+                    recommendedEpisodeWorkers--;
+                    const next = document.querySelector('.tv-tile[data-episode-probe="pending"]');
+                    if (next) {
+                        next.dataset.episodeProbe = 'running';
+                        const pendingItem = next._recommendedItem;
+                        enqueueRecommendedEpisodeProbe(pendingItem, next);
+                    }
+                });
+        };
+        if (recommendedEpisodeWorkers < 2) {
+            tile.dataset.episodeProbe = 'running';
+            run();
+            return;
+        }
+        tile.dataset.episodeProbe = 'pending';
+        tile._recommendedItem = item;
+    }
+
     function makeCard(item, portrait) {
         const tile = document.createElement('div');
         tile.className = 'tv-tile focusable' + (portrait ? ' portrait' : '');
@@ -660,6 +744,7 @@
             </div>`;
         if (!portrait) tile._doubanItem = item;   // 供 Billboard 焦点跟随使用（仅首页）
         tile.onclick = () => openDetailByTitle(item.title, item.cover);
+        if (item.mediaType === 'tv' && item.title) enqueueRecommendedEpisodeProbe(item, tile);
         return tile;
     }
 
@@ -667,11 +752,30 @@
     // viewingHistory 与主项目 player.js 同键同格式。但电视 App 里 player.html 被壳子拦下改走原生
     // ExoPlayer，player.js 根本不会跑，所以历史必须由这里在起播时写入（见 recordHistory），
     // 退出原生播放器时再由壳子回调 tvPlaybackReport 把看到哪一集、哪个位置写回去。
+    function normalizeHistoryCover(value) {
+        const cover = typeof value === 'string' ? value.trim() : '';
+        return /^https?:\/\//i.test(cover) ? cover : '';
+    }
+
+    function normalizeHistoryItem(item) {
+        if (!item || typeof item !== 'object') return null;
+        const episodes = Array.isArray(item.episodes) ? item.episodes.filter(Boolean) : [];
+        return {
+            ...item,
+            title: String(item.title || '').trim(),
+            vod_pic: normalizeHistoryCover(item.vod_pic),
+            episodes,
+            episodeIndex: Number.isInteger(item.episodeIndex)
+                ? Math.max(0, item.episodeIndex) : 0,
+        };
+    }
+
     function renderHistoryView() {
         const grid = document.getElementById('historyGrid');
         grid.innerHTML = '';
         const history = store.get('viewingHistory', []);
-        const list = Array.isArray(history) ? history.slice(0, 30) : [];
+        const list = (Array.isArray(history) ? history : [])
+            .map(normalizeHistoryItem).filter(Boolean).slice(0, 30);
         if (!list.length) {
             grid.innerHTML = '<div class="history-empty">暂无观看历史</div>';
             return;
@@ -686,16 +790,19 @@
     function makeHistoryCard(item) {
         const tile = document.createElement('div');
         tile.className = 'tv-tile focusable';
+        const cover = normalizeHistoryCover(item.vod_pic);
         const pct = item.duration ? Math.min(100, Math.round((item.playbackPosition || 0) / item.duration * 100)) : 0;
         const epText = (Array.isArray(item.episodes) && item.episodes.length > 1)
             ? `第${(item.episodeIndex || 0) + 1}集` : '';
-        const coverHtml = item.vod_pic
-            ? `<img class="cw-cover" src="${proxyImg(item.vod_pic)}" loading="lazy"
-                   onerror="this.parentElement.classList.remove('has-cover');this.remove();">`
+        const coverHtml = cover
+            ? `<img class="cw-cover" src="${proxyImg(cover)}" loading="eager" alt=""
+                   onload="this.parentElement.classList.add('cover-loaded');"
+                   onerror="this.remove();this.parentElement.classList.remove('has-cover');this.parentElement.classList.add('cover-error');">`
             : '';
         tile.innerHTML = `
-            <div class="thumb cw${item.vod_pic ? ' has-cover' : ''}">
+            <div class="thumb cw${cover ? ' has-cover' : ''}">
                 ${coverHtml}
+                <div class="cw-fallback"></div>
                 <div class="cw-body">
                     <div class="cw-title">${esc(item.title)}</div>
                     <div class="cw-meta">${epText}${epText && item.sourceName ? ' · ' : ''}${esc(item.sourceName || '')}</div>
@@ -722,14 +829,15 @@
             item.vod_pic = hit.vod_pic;
             const history = store.get('viewingHistory', []);
             const target = history.find(h =>
-                h.title === item.title && h.showIdentifier === item.showIdentifier && !h.vod_pic);
+                h.title === item.title && h.showIdentifier === item.showIdentifier && !normalizeHistoryCover(h.vod_pic));
             if (target) { target.vod_pic = hit.vod_pic; store.set('viewingHistory', history); }
             const thumb = tile.querySelector('.thumb');
             if (thumb && !thumb.querySelector('.cw-cover')) {
                 const img = document.createElement('img');
                 img.className = 'cw-cover';
-                img.loading = 'lazy';
-                img.onerror = () => { thumb.classList.remove('has-cover'); img.remove(); };
+                img.loading = 'eager';
+                img.alt = '';
+                img.onerror = () => { thumb.classList.remove('has-cover'); thumb.classList.add('cover-error'); img.remove(); };
                 img.src = proxyImg(hit.vod_pic);
                 thumb.classList.add('has-cover');
                 thumb.prepend(img);
@@ -1068,9 +1176,17 @@
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeout);
         try {
-            const base = proxyBase() + encodeURIComponent(url);
-            const target = window.ProxyAuth && window.ProxyAuth.addAuthToProxyUrl
-                ? await window.ProxyAuth.addAuthToProxyUrl(base) : base;
+            // 联想引擎（豆瓣/爱奇艺/百度）都是国内服务：走本机代理，别绕远程服务器。
+            // 远程服务器在境外，这些接口对境外 IP 常直接拒绝；而且它们也不在服务端
+            // 目标白名单里，绕远程会得到 403 —— 首字母搜索失效就是这个原因。
+            const domestic = !!(window.VelioraProxyBase && window.VelioraProxyBase.isDomestic
+                && window.VelioraProxyBase.isDomestic(url));
+            const base = domestic && window.VelioraProxyBase.localUrl
+                ? window.VelioraProxyBase.localUrl(url)
+                : proxyBase() + encodeURIComponent(url);
+            const target = domestic ? base
+                : (window.ProxyAuth && window.ProxyAuth.addAuthToProxyUrl
+                    ? await window.ProxyAuth.addAuthToProxyUrl(base) : base);
             const res = await fetch(target, { signal: controller.signal });
             if (!res.ok) return '';
             return await res.text();
@@ -2666,7 +2782,10 @@
                 return;
             }
             if (!useChart) d.pageStart += 20;
-            subs.forEach(item => box.appendChild(makeCard(item, true)));
+            subs.forEach(item => box.appendChild(makeCard({
+                ...item,
+                mediaType: d.form === '电视剧' ? 'tv' : 'movie',
+            }, true)));
             if (box.children.length >= DISC_MAX_ITEMS) {
                 d.done = true;
                 toast(`已加载 ${box.children.length} 条，建议用筛选缩小范围`);
@@ -2829,7 +2948,12 @@
      * 顺带把豆瓣（走本机代理，但同一份名单留着不冲突）也算进去。
      */
     function buildAllowHostsArg() {
-        const hosts = new Set(['douban.com', 'doubanio.com']);
+        // 除源域名外，这几个是功能必需：豆瓣（图床+接口）、爱奇艺/百度（拼音联想）。
+        // 旧版生成器只带豆瓣，结果一开白名单首字母搜索就全空。
+        const hosts = new Set([
+            'douban.com', 'doubanio.com',
+            'suggest.video.iqiyi.com', 'suggestion.baidu.com',
+        ]);
         const addHost = (api) => {
             if (!api) return;
             try {

@@ -34,3 +34,4 @@ scripts/proxy-lite
 dist/
 scripts/sync-home-ip.sh
 scripts/build-proxy.sh
+scripts/allow-hosts.sh

@@ -109,7 +109,9 @@ const PROXY_URL_LOCAL = '/proxy/';
  */
 function isDomesticHost(url) {
     const u = String(url || '');
-    return /(^|\.)(douban\.com|doubanio\.com|douban\.fm)(\/|:|$)/i.test(u);
+    // 豆瓣之外，拼音/首字母联想用的爱奇艺、百度建议接口也都是国内服务：
+    // 它们走境外 IP 常被拒绝或降级，且完全没必要绕一圈美国。
+    return /(^|\.)(douban\.com|doubanio\.com|douban\.fm|iqiyi\.com|baidu\.com)(\/|:|$)/i.test(u);
 }
 
 /** 拼一条走本机代理的 URL（带站点密码哈希，APK 里原生会忽略鉴权） */
