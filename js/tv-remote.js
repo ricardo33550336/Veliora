@@ -3561,8 +3561,12 @@
         return await res.text();
     }
 
+    // 从 URL 导入配置时的默认地址：局域网里的配置文件服务器，起手预填好，
+    // 电视遥控器输入一长串 URL 很费劲，多数情况下直接按「确定」就行
+    const DEFAULT_CONFIG_URL = 'http://192.168.3.15:8005/1.json';
+
     async function importConfigFromUrl() {
-        const url = await promptGate.open('配置文件 URL', { charset: 'url' });
+        const url = await promptGate.open('配置文件 URL', { charset: 'url', value: DEFAULT_CONFIG_URL });
         if (!url) return;
         const gen = beginLoading('正在导入配置…');
         try {
