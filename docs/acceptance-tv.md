@@ -10,6 +10,9 @@
 ```bash
 # 1. 装包（电视需开启 ADB 网络调试）
 scripts/install-tv.sh <电视IP>
+#    报签名不一致（CI 每次构建都会现生成 keystore）时：
+#    先「设置 → 导出配置」，再 scripts/install-tv.sh <电视IP> --fresh
+#    （--fresh 会卸载旧版，观看历史会清空；源列表用导出的配置恢复）
 
 # 2. 开一个日志窗口，全程别关（先清空）
 adb logcat -c
