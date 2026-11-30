@@ -99,9 +99,9 @@ async function sha256(message) {
         const hashArray = Array.from(new Uint8Array(hashBuffer));
         return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
     }
-    // HTTP 下调用原始 js‑sha256
-    if (typeof window._jsSha256 === 'function') {
-        return window._jsSha256(message);
+    // HTTP（局域网 IP）下没有 crypto.subtle，用 js/hash.js 的纯 JS 实现
+    if (window.VelioraHash && typeof window.VelioraHash.sha256Hex === 'function') {
+        return window.VelioraHash.sha256Hex(message);
     }
     throw new Error('No SHA-256 implementation available.');
 }

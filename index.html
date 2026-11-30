@@ -4,11 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!--
-      安全策略（第一阶段）：脚本仍允许内联（电视端页面还有内联 <script> 与 onerror=），
-      但外站脚本、object、base 注入、被嵌套 iframe 都被挡掉。
-      彻底收紧到 script-src 'self' 需要先清掉内联，见 FIX-PLAN.md 第 4.2 节。
+      安全策略（第二阶段）：页面里已无内联 <script> 与内联 on* 事件（全部走
+      js/lib/handlers.js 的 data-action 委托），因此脚本只允许同源。
+      style 仍留 'unsafe-inline'：Tailwind 运行时与 element.style 赋值需要它。
     -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:; connect-src 'self' http: https:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:; connect-src 'self' http: https:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <!-- 环境变量注入（替代内联 <script>window.__ENV__…</script>，由服务端/构建脚本替换） -->
+    <meta name="veliora-password-hash" content="{{PASSWORD}}">
+    <meta name="veliora-seed-password" content="">
     <title>Veliora</title>
     <link rel="icon" href="image/logo.png">
     <link rel="stylesheet" href="css/tv.css?v=33">
@@ -146,10 +149,9 @@
     </div>
 
     <!-- ============ 底层脚本（与主项目完全一致，直接复用） ============ -->
-    <script src="libs/sha256.min.js"></script>
-    <script>window._jsSha256 = window.sha256;</script>
     <script src="js/config.js?v=10"></script>
     <script src="js/lib/escape.js?v=1"></script>
+    <script src="js/lib/handlers.js?v=1"></script>
     <script src="js/hash.js?v=1"></script>
     <script src="js/proxy-auth.js?v=5"></script>
     <script src="js/customer_site.js?v=3"></script>
@@ -160,14 +162,9 @@
     <script src="js/douban.js?v=4"></script>
     <script src="js/password.js"></script>
 
-    <!-- 环境变量注入（PASSWORD 由服务器端替换） -->
-    <script>
-        window.__ENV__ = window.__ENV__ || {};
-        window.__ENV__.PASSWORD = "{{PASSWORD}}";
-    </script>
 
     <!-- 电视版 UI 层（遥控器导航） -->
     <script src="js/pinyin-dict.js?v=1"></script>
-    <script src="js/tv-remote.js?v=75"></script>
+    <script src="js/tv-remote.js?v=76"></script>
 </body>
 </html>

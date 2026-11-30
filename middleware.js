@@ -1,4 +1,8 @@
-import { sha256 } from './js/sha256.js'; // 需新建或引入SHA-256实现
+async function sha256Hex(input) {
+  // 边缘运行时（Vercel Edge / Cloudflare Pages）没有 window，只能用 Web Crypto
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
 
 // Vercel Middleware to inject environment variables
 export default async function middleware(request) {
@@ -31,11 +35,8 @@ export default async function middleware(request) {
     passwordHash = await sha256(password);
   }
   
-  // 替换密码占位符
-  let modifiedHtml = originalHtml.replace(
-    'window.__ENV__.PASSWORD = "{{PASSWORD}}";',
-    `window.__ENV__.PASSWORD = "${passwordHash}"; // SHA-256 hash`
-  );
+  // 页面里只剩 <meta name="veliora-password-hash" content="{{PASSWORD}}"> 一处占位符
+  let modifiedHtml = originalHtml.replace('content="{{PASSWORD}}"', `content="${passwordHash}"`);
 
   // 修复Response构造
   return new Response(modifiedHtml, {

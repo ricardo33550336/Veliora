@@ -1,3 +1,31 @@
+// ------------------------------------------------------------
+//  环境变量注入（替代内联 <script>window.__ENV__.PASSWORD = "…"</script>）
+//  CSP 收紧到 script-src 'self' 之后页面里不能再有内联脚本，改用 <meta>：
+//    - 服务端 / 边缘函数：把 {{PASSWORD}} 换成 sha256(密码)
+//    - APK 构建脚本：换成内部哈希，并把 veliora-seed-password 置为 1
+//      （等价于原来注入的 SEED_SCRIPT：预写 localStorage，用户无感）
+//  读不到 meta 时 PASSWORD 为空串 → isPasswordProtected() 为 false → 强制设密码。
+// ------------------------------------------------------------
+(function () {
+    const readMeta = (name) => {
+        const el = document.querySelector(`meta[name="${name}"]`);
+        return el ? (el.getAttribute('content') || '') : '';
+    };
+    const hash = readMeta('veliora-password-hash');
+    window.__ENV__ = Object.assign({}, window.__ENV__, { PASSWORD: hash });
+    if (hash && readMeta('veliora-seed-password') === '1') {
+        try {
+            localStorage.setItem('passwordVerified', JSON.stringify({
+                verified: true,
+                timestamp: Date.now(),
+                passwordHash: hash
+            }));
+        } catch (e) {
+            console.warn('预写密码验证状态失败:', e);
+        }
+    }
+})();
+
 // 全局常量配置
 // 网页/浏览器端允许选中与复制文本；APK 里的 TV 端保持禁用（遥控器导航不该带出选区高亮）。
 // AndroidTV 这个 JS 接口由原生壳注入，浏览器里不存在。

@@ -742,8 +742,7 @@
         const safeTitle = esc(item.title);
         tile.innerHTML = `
             <div class="thumb">
-                <img src="${esc(proxyImg(item.cover))}" loading="lazy"
-                     onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';this.parentElement.classList.add('noimg');">
+                <img src="${esc(proxyImg(item.cover))}" loading="lazy" data-img-error="hide">
                 <div class="fallback" style="display:none">${safeTitle}</div>
                 ${item.rate ? `<div class="badge">★ ${item.rate}</div>` : ''}
                 <div class="cap"><div class="cap-title">${safeTitle}</div></div>
@@ -846,8 +845,7 @@
             ? `第${(item.episodeIndex || 0) + 1}集` : '';
         const coverHtml = cover
             ? `<img class="cw-cover" src="${esc(proxyImg(cover))}" loading="eager" alt=""
-                   onload="this.parentElement.classList.add('cover-loaded');"
-                   onerror="this.remove();this.parentElement.classList.remove('has-cover');this.parentElement.classList.add('cover-error');">`
+                   data-img-load="cover" data-img-error="remove">`
             : '';
         tile.innerHTML = `
             <div class="thumb cw${cover ? ' has-cover' : ''}">
@@ -1718,8 +1716,7 @@
             const sub = subParts.join(' ');
             tile.innerHTML = `
                 <div class="thumb">
-                    <img src="${esc(proxyImg(rep.vod_pic))}" loading="lazy"
-                         onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';this.parentElement.classList.add('noimg');">
+                    <img src="${esc(proxyImg(rep.vod_pic))}" loading="lazy" data-img-error="hide">
                     <div class="fallback" style="display:none">${title}</div>
                     <div class="badge" style="color:${allDead ? '#ff7b76' : '#9cc2ff'}">${badge}</div>
                     <div class="cap"><div class="cap-title">${title}</div>${sub ? `<div class="cap-sub">${sub}</div>` : ''}</div>
@@ -3517,8 +3514,7 @@
 
     // ---------- 配置导入 / 导出（格式与上游 app.js 完全兼容） ----------
     async function sha256Hex(str) {
-        if (window._jsSha256) return window._jsSha256(str);
-        return await window.sha256(str);
+        return window.VelioraHash.sha256Hex(str);
     }
 
     async function exportConfig() {

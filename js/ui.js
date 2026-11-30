@@ -230,7 +230,7 @@ function renderSearchHistory() {
         <div class="flex justify-between items-center w-full mb-2">
             <div class="text-gray-500">最近搜索:</div>
             <button id="clearHistoryBtn" class="text-gray-500 hover:text-white transition-colors"
-                    onclick="clearSearchHistory()" aria-label="清除搜索历史">
+                    data-action="clearSearchHistory" aria-label="清除搜索历史">
                 清除搜索历史
             </button>
         </div>
@@ -437,8 +437,10 @@ function loadViewingHistory() {
 
         // 构建历史记录项HTML，添加删除按钮，需要放在position:relative的容器中
         return `
-            <div class="history-item cursor-pointer relative group" onclick="playFromHistory('${item.url}', '${safeTitle}', ${item.episodeIndex || 0}, ${item.playbackPosition || 0})">
-                <button onclick="event.stopPropagation(); deleteHistoryItem('${safeURL}')"
+            <div class="history-item cursor-pointer relative group" data-action="playFromHistory"
+                 data-url="${window.VelioraEscape.esc(item.url)}" data-title="${safeTitle}"
+                 data-index="${item.episodeIndex || 0}" data-position="${item.playbackPosition || 0}">
+                <button data-action="deleteHistoryItem" data-url="${window.VelioraEscape.esc(item.url)}"
                         class="absolute right-2 top-2 opacity-0 group-hover:opacity-100 transition-opacity duration-200 text-gray-400 hover:text-red-400 p-1 rounded-full hover:bg-gray-800 z-10"
                         title="删除记录">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -796,7 +798,7 @@ toggleSettings = function(e) {
 document.addEventListener('DOMContentLoaded', function() {
     document.addEventListener('click', function(e) {
         const historyPanel = document.getElementById('historyPanel');
-        const historyButton = document.querySelector('button[onclick="toggleHistory(event)"]');
+        const historyButton = document.querySelector('[data-action="toggleHistory"]');
 
         if (historyPanel && historyButton &&
             !historyPanel.contains(e.target) &&
@@ -929,7 +931,7 @@ function showImportBox(fun) {
                             <input type="file" id="ChooseFile" hidden />
                             <div class="flex w-28 h-9 px-2 flex-col bg-pink-600 rounded-full shadow text-white text-xs font-semibold leading-4 items-center justify-center cursor-pointer focus:outline-none">选择文件</div>
                         </label>
-                        <button onclick="importConfigFromUrl()" class="flex w-28 h-9 px-2 flex-col bg-blue-600 rounded-full shadow text-white text-xs font-semibold leading-4 items-center justify-center cursor-pointer focus:outline-none">从URL导入</button>
+                        <button data-action="importConfigFromUrl" class="flex w-28 h-9 px-2 flex-col bg-blue-600 rounded-full shadow text-white text-xs font-semibold leading-4 items-center justify-center cursor-pointer focus:outline-none">从URL导入</button>
                     </div>
                     </div>
                 </div>

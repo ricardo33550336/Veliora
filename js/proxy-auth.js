@@ -44,9 +44,8 @@ async function getPasswordHash() {
     const userPassword = localStorage.getItem('userPassword');
     if (userPassword) {
         try {
-            // 动态导入 sha256 函数
-            const { sha256 } = await import('./sha256.js');
-            const hash = await sha256(userPassword);
+            // 用 js/hash.js 的纯 JS 实现（crypto.subtle 在局域网 IP 下不存在）
+            const hash = window.VelioraHash.sha256Hex(userPassword);
             localStorage.setItem('proxyAuthHash', hash);
             cachedPasswordHash = hash;
             return hash;

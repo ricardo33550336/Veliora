@@ -1,4 +1,8 @@
-import { sha256 } from '../js/sha256.js';
+async function sha256Hex(input) {
+  // 边缘运行时（Vercel Edge / Cloudflare Pages）没有 window，只能用 Web Crypto
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
 
 export async function onRequest(context) {
   const { request, env, next } = context;
@@ -12,10 +16,9 @@ export async function onRequest(context) {
     const password = env.PASSWORD || "";
     let passwordHash = "";
     if (password) {
-      passwordHash = await sha256(password);
+      passwordHash = await sha256Hex(password);
     }
-    html = html.replace('window.__ENV__.PASSWORD = "{{PASSWORD}}";', 
-      `window.__ENV__.PASSWORD = "${passwordHash}";`);
+    html = html.replace('content="{{PASSWORD}}"', `content="${passwordHash}"`);
     
     return new Response(html, {
       headers: response.headers,

@@ -120,7 +120,7 @@ for (const dir of ['js', 'css', 'image', 'libs']) {
     maxAge: config.cacheMaxAge
   }));
 }
-app.get(['/manifest.json', '/robots.txt', '/service-worker.js', '/about.html'], (req, res) => {
+app.get(['/manifest.json', '/robots.txt', '/about.html'], (req, res) => {
   res.sendFile(path.join(__dirname, req.path));
 });
 

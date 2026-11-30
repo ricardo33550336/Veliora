@@ -70,18 +70,17 @@ info "打密码门中和补丁..."
 INTERNAL_PASSWORD="veliora-apk-internal"
 HASH="$(printf '%s' "$INTERNAL_PASSWORD" | shasum -a 256 | cut -d' ' -f1)"
 
-# 与 js/password.js:55 的存储格式、js/config.js PASSWORD_CONFIG.localStorageKey 一致；
-# 每次启动刷新 timestamp，绕开 90 天有效期
-SEED_SCRIPT="try{localStorage.setItem('passwordVerified',JSON.stringify({verified:true,timestamp:Date.now(),passwordHash:'$HASH'}));}catch(e){}"
-
+# 页面里的占位符现在是 <meta name="veliora-password-hash" content="{{PASSWORD}}">，
+# 以及 <meta name="veliora-seed-password" content="">（置 1 表示启动时预写验证状态，
+# 见 js/config.js 顶部 —— 等价于以前注入的 SEED_SCRIPT）。
 for page in index.html player.html; do
   f="$ASSETS_DIR/$page"
   if ! grep -q '{{PASSWORD}}' "$f"; then
     error "$page 中未找到 {{PASSWORD}} 占位符，上游模板可能已变化"
     exit 1
   fi
-  # 注入哈希并紧随其后预写验证状态
-  sed -i '' "s|\"{{PASSWORD}}\";|\"$HASH\"; $SEED_SCRIPT|" "$f"
+  sed -i '' "s|content=\"{{PASSWORD}}\"|content=\"$HASH\"|" "$f"
+  sed -i '' 's|name="veliora-seed-password" content=""|name="veliora-seed-password" content="1"|' "$f"
 done
 ok "密码门已中和（内部哈希: ${HASH:0:12}…）"
 

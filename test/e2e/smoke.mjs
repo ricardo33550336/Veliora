@@ -239,6 +239,7 @@ try {
   const home = await cdp.evaluate(`(() => {
     const imgs = [...document.querySelectorAll('#viewHome img')];
     return {
+      pwdIsHash: /^[0-9a-f]{64}$/.test((window.__ENV__ || {}).PASSWORD || ''),
       activeView: (document.querySelector('.tv-view.active') || {}).id || '',
       imgTotal: imgs.length,
       imgLoaded: imgs.filter(i => i.complete && i.naturalWidth > 0).length,
@@ -247,6 +248,8 @@ try {
     };
   })()`);
   check('首页视图激活', home.activeView === 'viewHome', JSON.stringify(home).slice(0, 160));
+  // 环境变量改成 <meta> 注入后，确认服务端确实把 {{PASSWORD}} 换成了哈希
+  check('meta 注入的密码哈希有效（64 位十六进制）', home.pwdIsHash === true, String(home.pwdIsHash));
 
   // ---------- 搜索 ----------
   // 首页可能在等豆瓣接口（离线环境会挂到超时），加载遮罩会吞掉键盘事件。
@@ -303,6 +306,7 @@ try {
   const detail = await cdp.evaluate(`(() => {
     const eps = [...document.querySelectorAll('#episodes .ep, #episodes .focusable')];
     return {
+      pwdIsHash: /^[0-9a-f]{64}$/.test((window.__ENV__ || {}).PASSWORD || ''),
       activeView: (document.querySelector('.tv-view.active') || {}).id || '',
       title: document.getElementById('detailTitle').textContent.trim(),
       meta: document.getElementById('detailMeta').innerText.trim(),
@@ -316,6 +320,28 @@ try {
   check('剧集列表解析（46 集）', detail.epCount >= 2, `epCount=${detail.epCount} 首集=${detail.epTexts[0] || ''}`);
   check('详情海报加载', detail.posterLoaded === true);
   await cdp.shot('03-detail');
+
+  // ---------- 声明式事件委托（data-img-error） ----------
+  // CSP 收紧到 script-src 'self' 后所有内联 on* 都改成了 data-* 委托，
+  // 这里验证图片兜底确实生效（不是"属性写了但没人监听"）。
+  const imgFallback = await cdp.evaluate(`(async () => {
+    const box = document.createElement('div');
+    box.className = 'thumb';
+    box.innerHTML = '<img src="/__404__.png" data-img-error="hide"><div class="fallback" style="display:none">占位</div>';
+    document.body.appendChild(box);
+    await new Promise(r => setTimeout(r, 600));
+    const img = box.querySelector('img');
+    const fb = box.querySelector('.fallback');
+    const res = {
+      hidden: img.style.display === 'none',
+      fallbackShown: fb.style.display === 'flex',
+      noimg: box.classList.contains('noimg'),
+    };
+    box.remove();
+    return res;
+  })()`);
+  check('data-img-error=hide 生效（图挂了显示片名兜底）',
+    imgFallback.hidden && imgFallback.fallbackShown && imgFallback.noimg, JSON.stringify(imgFallback));
 
   // ---------- 鉴权负向/正向对照（页面上下文） ----------
   const authProbe = await cdp.evaluate(`(async () => {
@@ -357,6 +383,24 @@ try {
   check('player.html 加载且 artplayer/hls 可用（CSP 未误伤）',
     player.url.includes('player.html') && player.artplayer !== 'undefined' && player.hls !== 'undefined',
     JSON.stringify(player));
+
+  const wiring = await cdp.evaluate(`(() => {
+    const btn = document.querySelector('[data-action="toggleEpisodeOrder"]');
+    const out = {
+      actions: [...new Set([...document.querySelectorAll('[data-action]')].map(el => el.dataset.action))],
+      hasSubmit: !!document.querySelector('[data-submit="handlePasswordSubmit"]'),
+      clicked: 0,
+    };
+    if (btn) {
+      const orig = window.toggleEpisodeOrder;
+      window.toggleEpisodeOrder = () => { out.clicked += 1; };
+      btn.click();
+      window.toggleEpisodeOrder = orig;
+    }
+    return out;
+  })()`);
+  check('data-action / data-submit 委托已接线（点击真的调到函数）',
+    wiring.clicked === 1 && wiring.hasSubmit, JSON.stringify(wiring).slice(0, 200));
   await cdp.shot('04-player');
 
   // ---------- 输出 ----------

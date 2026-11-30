@@ -532,23 +532,23 @@ function renderDoubanCards(data, container) {
             
             // 为不同设备优化卡片布局
             card.innerHTML = `
-                <div class="relative w-full aspect-[2/3] overflow-hidden cursor-pointer" onclick="fillAndSearchWithDouban('${safeTitle}')">
-                    <img src="${originalCoverUrl}" alt="${safeTitle}"
+                <div class="relative w-full aspect-[2/3] overflow-hidden cursor-pointer" data-action="fillAndSearchWithDouban" data-title="${window.VelioraEscape.esc(item.title)}">
+                    <img src="${window.VelioraEscape.esc(originalCoverUrl)}" alt="${safeTitle}"
                         class="w-full h-full object-cover transition-transform duration-500 hover:scale-110"
-                        onerror="if(window.nfImgFallback){nfImgFallback(this,'${originalCoverUrl}')}else{this.onerror=null;this.src='${proxiedCoverUrl}';this.classList.add('object-contain');}"
+                        data-img-error="src" data-img-fallback="${window.VelioraEscape.esc(proxiedCoverUrl)}" data-img-add-class="object-contain"
                         loading="lazy" referrerpolicy="no-referrer">
                     <div class="absolute inset-0 bg-gradient-to-t from-black to-transparent opacity-60"></div>
                     <div class="absolute bottom-2 left-2 bg-black/70 text-white text-xs px-2 py-1 rounded-sm">
                         <span class="text-yellow-400">★</span> ${safeRate}
                     </div>
                     <div class="absolute bottom-2 right-2 bg-black/70 text-white text-xs px-2 py-1 rounded-sm hover:bg-[#333] transition-colors">
-                        <a href="${item.url}" target="_blank" rel="noopener noreferrer" title="在豆瓣查看" onclick="event.stopPropagation();">
+                        <a href="${window.VelioraEscape.esc(item.url)}" target="_blank" rel="noopener noreferrer" title="在豆瓣查看" data-no-action>
                             🔗
                         </a>
                     </div>
                 </div>
                 <div class="p-2 text-center bg-[#111]">
-                    <button onclick="fillAndSearchWithDouban('${safeTitle}')" 
+                    <button data-action="fillAndSearchWithDouban" data-title="${window.VelioraEscape.esc(item.title)}" 
                             class="text-sm font-medium text-white truncate w-full hover:text-pink-400 transition"
                             title="${safeTitle}">
                         ${safeTitle}
