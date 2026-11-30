@@ -10,9 +10,14 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// proxy-lite.py 是「部署到 VPS 的脚本」，按项目约定不进仓库（见 .gitignore 与
+// docs/proxy-contract.md）。所以 CI 里没有这个文件，跳过；本地有就跑。
+const PY = path.join(ROOT, 'scripts/proxy-lite.py');
+const skip = fs.existsSync(PY) ? false : 'scripts/proxy-lite.py 不随仓库分发（仅本地验证）';
 const PASSWORD = 'test-password-1234';
 const AUTH_HASH = crypto.createHash('sha256').update(PASSWORD).digest('hex');
 
@@ -41,7 +46,7 @@ let base;
 
 before(async () => {
     port = await freePort();
-    proc = spawn('python3', [path.join(ROOT, 'scripts/proxy-lite.py')], {
+    proc = spawn('python3', [PY], {
         env: { ...process.env, PORT: String(port), PASSWORD, DEBUG: 'false' },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -68,40 +73,40 @@ async function statusFor(query, target = 'http://127.0.0.1:9/x') {
     return res.status;
 }
 
-test('正确签名 → 通过鉴权（400 是 SSRF 拦截，不是 401）', async () => {
+test('正确签名 → 通过鉴权（400 是 SSRF 拦截，不是 401）', { skip }, async () => {
     const t = Date.now();
     assert.equal(await statusFor(`?sig=${sigFor(t)}&t=${t}`), 400);
 });
 
-test('无签名 → 401', async () => {
+test('无签名 → 401', { skip }, async () => {
     assert.equal(await statusFor(''), 401);
 });
 
-test('旧的 ?auth=<sha256(密码)> 永久钥匙 → 401（已彻底废弃）', async () => {
+test('旧的 ?auth=<sha256(密码)> 永久钥匙 → 401（已彻底废弃）', { skip }, async () => {
     assert.equal(await statusFor(`?auth=${AUTH_HASH}`), 401);
 });
 
-test('密码不对 → 401', async () => {
+test('密码不对 → 401', { skip }, async () => {
     const t = Date.now();
     const wrong = crypto.createHash('sha256').update('other-password').digest('hex');
     assert.equal(await statusFor(`?sig=${sigFor(t, wrong)}&t=${t}`), 401);
 });
 
-test('时间戳过期（5 分钟前）→ 401', async () => {
+test('时间戳过期（5 分钟前）→ 401', { skip }, async () => {
     const t = Date.now() - 5 * 60 * 1000;
     assert.equal(await statusFor(`?sig=${sigFor(t)}&t=${t}`), 401);
 });
 
-test('缺少 t → 401', async () => {
+test('缺少 t → 401', { skip }, async () => {
     assert.equal(await statusFor(`?sig=${sigFor(Date.now())}`), 401);
 });
 
-test('秒级时间戳也接受（机顶盒时钟精度差异）', async () => {
+test('秒级时间戳也接受（机顶盒时钟精度差异）', { skip }, async () => {
     const tSec = Math.floor(Date.now() / 1000);
     assert.equal(await statusFor(`?sig=${sigFor(tSec * 1000)}&t=${tSec}`), 400);
 });
 
-test('SSRF：内网/元数据地址即使签名正确也 400', async () => {
+test('SSRF：内网/元数据地址即使签名正确也 400', { skip }, async () => {
     const t = Date.now();
     const q = `?sig=${sigFor(t)}&t=${t}`;
     for (const target of [
@@ -115,7 +120,7 @@ test('SSRF：内网/元数据地址即使签名正确也 400', async () => {
     }
 });
 
-test('非 http(s) 协议 → 400', async () => {
+test('非 http(s) 协议 → 400', { skip }, async () => {
     const t = Date.now();
     assert.equal(await statusFor(`?sig=${sigFor(t)}&t=${t}`, 'file:///etc/passwd'), 400);
 });

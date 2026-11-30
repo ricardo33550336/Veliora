@@ -90,3 +90,36 @@ sig = HMAC-SHA256( hex(SHA-256(PASSWORD)) , "v1|" + floor(t / 60000) )
 2. 跑 `npm test`（含 `sig-contract` / `proxy-guard` / 三个适配器）。
 3. 三端（JS / Kotlin / Go）同步改，CI 必须绿。
 4. 版本号同步：`package.json`、`js/config.js`、`android/app/build.gradle.kts` 三处一致。
+
+---
+
+## 线上端点自检（部署后必做）
+
+VPS 上的转发端点有两份实现（`scripts/proxy-lite.go` 主用、`scripts/proxy-lite.py` 无 Go 环境兜底），
+按项目约定都不进仓库（见 `.gitignore`），但**必须遵守本文的签名契约**。部署完用一条命令验证：
+
+```bash
+node scripts/check-remote-proxy.mjs https://你的域名/proxy/ --password 你的代理密码
+# 想看真实抓取（而不是 SSRF 拦截路径）就再加：--target https://www.douban.com/
+```
+
+| 用例 | 期望 | 不符合的后果 |
+|---|---|---|
+| 正确签名 | 200/400（400 = 目标被 SSRF 规则拦下，正常） | 401 = 密码不一致，或端点不是 proxy-lite |
+| 不带签名 | 401 | 200 = 任何人都能拿你的 VPS 当梯子 |
+| 旧的 `?auth=<sha256(密码)>` | 401 | 能过 = 跑的还是老版本，**永久钥匙**没修掉 |
+| 5 分钟前的签名 | 401 | 能过 = 时间窗口没生效，抓到的 URL 可以长期重放 |
+
+### 变更记录（2026-11-30）
+
+`proxy-lite.py` 之前只认 `?auth=<sha256(PASSWORD)>`（永久钥匙），而客户端早已只发 `sig`——
+用 `.py` 部署的 VPS 会**全部 401**，且钥匙是永久的。现已与 `.go` / `lib/proxy-core.mjs` 对齐：
+
+- `sig = HMAC-SHA256(sha256(PASSWORD), "v1|" + floor(t_ms / 60000))`，`t` 必须落在 ±`AUTH_WINDOW`（默认 120 秒）内，
+  兼容秒/毫秒时间戳；旧 `auth=` 一律 401。
+- 同步补齐：`RATE_PER_MIN` 令牌桶（超限 429）、`ALLOW_CLIENTS` 来源白名单（403）、
+  目标网段表（内网/元数据/保留地址 + IPv4-mapped 摊平 + `.localhost/.local/.internal/.home.arpa`）、`DENY_IPS`。
+  以前只按字符串前缀判断，`::ffff:127.0.0.1` 这种能直接绕过。
+
+本地已跑通（同一密码下 Python 版与 Go 版四项全 ✅，密码错时退出码 1）；CI 里因为文件不入库会跳过，
+对应矩阵由 `test/proxy-lite-py.test.mjs` 在有该文件时执行。
