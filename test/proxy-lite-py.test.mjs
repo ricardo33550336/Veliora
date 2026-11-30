@@ -45,6 +45,9 @@ let proc;
 let base;
 
 before(async () => {
+    // 文件不在仓库里（CI）就别起进程：Node 20 会把 before 的异常算成失败退出码 1，
+    // 即便所有用例都已 SKIP。
+    if (skip) return;
     port = await freePort();
     proc = spawn('python3', [PY], {
         env: { ...process.env, PORT: String(port), PASSWORD, DEBUG: 'false' },
