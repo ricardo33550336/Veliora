@@ -32,6 +32,10 @@
     const esc = s => String(s == null ? '' : s)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    // CSS url() 走的是 style 属性赋值（不经过 HTML 解析），做 HTML 转义会把 & 变成 &amp;
+    // 直接写进 URL → 服务端收不到 t 参数 → 401。这里只按 CSS 规则转义引号和反斜杠。
+    const cssUrl = s => String(s == null ? '' : s)
+        .replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 
     // ---------- 统一图标（Material Design Icons 内联 SVG，随文字颜色，替代零散 emoji/字符） ----------
     const ICON_PATHS = {
@@ -638,10 +642,10 @@
         // 右侧清晰主图层要大图（小图铺满 Billboard 会糊）
         const cover = hdCover(item.cover);
         const sharp = document.getElementById('heroBgSharp');
-        if (sharp) sharp.style.backgroundImage = cover ? `url("${esc(proxyImg(cover))}")` : '';
+        if (sharp) sharp.style.backgroundImage = cover ? `url("${cssUrl(proxyImg(cover))}")` : '';
         // 底层氛围图是 blur(18px) 糊掉的，用原图（豆瓣小图）就够：省掉一张大图的
         // 下载与解码，电视上焦点每停一次都要换这张图，差别很明显
-        bg.style.backgroundImage = item.cover ? `url("${esc(proxyImg(item.cover))}")` : '';
+        bg.style.backgroundImage = item.cover ? `url("${cssUrl(proxyImg(item.cover))}")` : '';
         document.getElementById('heroTitle').textContent = item.title || 'Veliora';
         document.getElementById('heroMeta').innerHTML =
             (item.rate ? `<span class="rate">★ ${item.rate}</span>` : '') +
