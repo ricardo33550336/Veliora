@@ -122,6 +122,15 @@ npm run test:e2e  # 14 pass：真 Chrome 跑 启动→搜索→详情→海报�
 
 前提：VPS 上跑着 `proxy-lite`（只接受 `sig`），或任意一份**这次更新过**的 `server.mjs`。
 
+**先在电脑上一条命令自检**（不用先折腾电视）：
+
+```bash
+node scripts/check-remote-proxy.mjs https://你的域名/proxy/ --password 你的代理密码
+```
+
+四项全 ✅ = 端点契约正确；任一项 ❌ 会直接告诉你原因（密码不对 / VPS 还是老版本 `?auth=` 永久钥匙 / 时钟偏差）。
+这一步过了再上电视，F2 就只是确认「APK 里的 sig 生成也是对的」。
+
 | # | 步骤 | 预期 |
 |---|---|---|
 | F1 | 设置 → 远程转发端点填 `https://你的域名/proxy/`，代理密码填对 | 保存后有「连通」提示 |

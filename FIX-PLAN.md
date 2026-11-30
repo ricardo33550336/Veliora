@@ -606,3 +606,29 @@ $ npm test          → 50 pass / 0 fail
 $ npm run test:e2e  → 17 pass / 0 fail（真 Chrome）
 $ npm run stamp:check → 缓存戳都是最新的
 ```
+
+### 13.4 补测：远程转发端点的两份实现
+
+用户的实际部署形态是「**只发 APK + 一台 VPS 跑转发端点**」，公网网页部署用不到。
+检查时发现 `scripts/proxy-lite.py` 还停留在旧契约（`?auth=<sha256(密码)>` = 永久钥匙），
+而客户端早已只发 `sig` —— 后果是「用 .py 部署的 VPS 全部 401」，而且钥匙是永久的。
+
+| 动作 | 说明 |
+|---|---|
+| `scripts/proxy-lite.py` 重写鉴权 | 与 `.go` / `lib/proxy-core.mjs` 同一套：`sig = HMAC-SHA256(sha256(PASSWORD), "v1|" + floor(t_ms/60000))`，`t` 必须在 ±`AUTH_WINDOW` 内，旧的 `auth=` 一律 401 |
+| 同步补齐 | 限速（`RATE_PER_MIN` 令牌桶）、来源白名单（`ALLOW_CLIENTS`）、目标网段表（`BLOCKED_V4/V6` + IPv4-mapped + 域名后缀）、`DENY_IPS` |
+| `scripts/check-remote-proxy.mjs` | 一条命令自检线上端点：正确签名 / 无签名 / 旧 `auth=` / 过期 `t` 四个用例 |
+| `test/proxy-lite-py.test.mjs` | 9 条：真实拉起 `proxy-lite.py`，跨实现验证签名矩阵与 SSRF（不联网） |
+
+实测（同一套密码，本地起服务后跑自检脚本）：
+
+```
+$ node scripts/check-remote-proxy.mjs http://127.0.0.1:18190/proxy/ --password vps-test-password-1234   # Python 版
+✅ 正确签名 → 400   ✅ 不带签名 → 401   ✅ 旧 ?auth= → 401   ✅ 5 分钟前的签名 → 401
+
+$ node scripts/check-remote-proxy.mjs http://127.0.0.1:18191/proxy/ --password vps-test-password-1234   # Go 版
+✅ 正确签名 → 400   ✅ 不带签名 → 401   ✅ 旧 ?auth= → 401   ✅ 5 分钟前的签名 → 401
+
+$ node scripts/check-remote-proxy.mjs http://127.0.0.1:18191/proxy/ --password wrong-password
+❌ 正确签名 → 401 （密码不对，退出码 1）
+```
