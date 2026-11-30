@@ -34,7 +34,8 @@ app.use(cors({
 
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
   next();
 });
@@ -93,8 +94,10 @@ app.get('/proxy/:encodedUrl', async (req, res) => {
   try {
     const result = await handleProxyRequest({
       targetUrl: decodeTargetUrl(req.params.encodedUrl),
-      auth: req.query.auth,
+      sig: req.query.sig,
       timestamp: req.query.t,
+      clientIp: String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+        || req.socket.remoteAddress || '',
       env: process.env,
       method: req.method,
     });
@@ -110,9 +113,16 @@ app.get('/proxy/:encodedUrl', async (req, res) => {
   }
 });
 
-app.use(express.static(path.join(__dirname), {
-  maxAge: config.cacheMaxAge
-}));
+// 静态资源逐目录挂载：绝不能再把 __dirname 整个暴露出去
+// （否则 /server.mjs、/test/、/scripts/、/node_modules/ 都能被直接下载）
+for (const dir of ['js', 'css', 'image', 'libs']) {
+  app.use(`/${dir}`, express.static(path.join(__dirname, dir), {
+    maxAge: config.cacheMaxAge
+  }));
+}
+app.get(['/manifest.json', '/robots.txt', '/service-worker.js', '/about.html'], (req, res) => {
+  res.sendFile(path.join(__dirname, req.path));
+});
 
 app.use((err, req, res, next) => {
   console.error('服务器错误:', err);

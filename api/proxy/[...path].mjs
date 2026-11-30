@@ -11,6 +11,11 @@ const CORS = {
     'access-control-allow-headers': '*',
 };
 
+function firstIp(headers = {}) {
+    const raw = headers['x-forwarded-for'] || headers['x-real-ip'] || '';
+    return String(Array.isArray(raw) ? raw[0] : raw).split(',')[0].trim();
+}
+
 function extractEncodedPath(req) {
     const pathData = req.query && req.query['...path'];
     if (Array.isArray(pathData)) return pathData.join('/');
@@ -35,8 +40,9 @@ export default async function handler(req, res) {
 
     const result = await handleProxyRequest({
         targetUrl: decodeTargetUrl(extractEncodedPath(req)),
-        auth: req.query && req.query.auth,
+        sig: req.query && req.query.sig,
         timestamp: req.query && req.query.t,
+        clientIp: firstIp(req.headers),
         env: process.env,
         method: req.method || 'GET',
     });

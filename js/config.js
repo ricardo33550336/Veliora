@@ -114,11 +114,15 @@ function isDomesticHost(url) {
     return /(^|\.)(douban\.com|doubanio\.com|douban\.fm|iqiyi\.com|baidu\.com)(\/|:|$)/i.test(u);
 }
 
-/** 拼一条走本机代理的 URL（带站点密码哈希，APK 里原生会忽略鉴权） */
+/**
+ * 拼一条走本机代理的 URL（带时间签名，APK 里原生会忽略鉴权）。
+ * 注意：静态 auth=sha256(密码) 是永久钥匙，服务端已拒绝，这里必须同步用 sig。
+ */
 function localProxyUrl(target) {
-    const hash = (window.__ENV__ && window.__ENV__.PASSWORD) || '';
+    const sig = (window.ProxyAuth && window.ProxyAuth.bucketSigSync)
+        ? window.ProxyAuth.bucketSigSync() : '';
     return PROXY_URL_LOCAL + encodeURIComponent(target)
-        + '?auth=' + encodeURIComponent(hash) + '&t=' + Date.now();
+        + '?sig=' + encodeURIComponent(sig) + '&t=' + Date.now();
 }
 
 /**
@@ -231,7 +235,7 @@ const SITE_CONFIG = {
     url: 'https://github.com/Z-wwwwww/Veliora',
     description: '免费影视聚合 Android TV 应用（基于 LibreTV）',
     logo: 'image/logo.png',
-    version: '1.1.1'
+    version: '1.1.2'
 };
 
 // API站点配置

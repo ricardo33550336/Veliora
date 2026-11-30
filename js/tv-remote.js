@@ -28,8 +28,10 @@
     const NATIVE_TV = () => typeof window.AndroidTV !== 'undefined';
     let epReversed = localStorage.getItem('episodesReversed') === 'true';
 
+    // 完整 5 字符转义：漏掉 < > ' 就等于给采集源留了一个注入点
     const esc = s => String(s == null ? '' : s)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
     // ---------- 统一图标（Material Design Icons 内联 SVG，随文字颜色，替代零散 emoji/字符） ----------
     const ICON_PATHS = {
@@ -636,10 +638,10 @@
         // 右侧清晰主图层要大图（小图铺满 Billboard 会糊）
         const cover = hdCover(item.cover);
         const sharp = document.getElementById('heroBgSharp');
-        if (sharp) sharp.style.backgroundImage = cover ? `url("${proxyImg(cover)}")` : '';
+        if (sharp) sharp.style.backgroundImage = cover ? `url("${esc(proxyImg(cover))}")` : '';
         // 底层氛围图是 blur(18px) 糊掉的，用原图（豆瓣小图）就够：省掉一张大图的
         // 下载与解码，电视上焦点每停一次都要换这张图，差别很明显
-        bg.style.backgroundImage = item.cover ? `url("${proxyImg(item.cover)}")` : '';
+        bg.style.backgroundImage = item.cover ? `url("${esc(proxyImg(item.cover))}")` : '';
         document.getElementById('heroTitle').textContent = item.title || 'Veliora';
         document.getElementById('heroMeta').innerHTML =
             (item.rate ? `<span class="rate">★ ${item.rate}</span>` : '') +
@@ -737,10 +739,10 @@
     function makeCard(item, portrait) {
         const tile = document.createElement('div');
         tile.className = 'tv-tile focusable' + (portrait ? ' portrait' : '');
-        const safeTitle = (item.title || '').replace(/"/g, '&quot;');
+        const safeTitle = esc(item.title);
         tile.innerHTML = `
             <div class="thumb">
-                <img src="${proxyImg(item.cover)}" loading="lazy"
+                <img src="${esc(proxyImg(item.cover))}" loading="lazy"
                      onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';this.parentElement.classList.add('noimg');">
                 <div class="fallback" style="display:none">${safeTitle}</div>
                 ${item.rate ? `<div class="badge">★ ${item.rate}</div>` : ''}
@@ -843,7 +845,7 @@
         const epText = (Array.isArray(item.episodes) && item.episodes.length > 1)
             ? `第${(item.episodeIndex || 0) + 1}集` : '';
         const coverHtml = cover
-            ? `<img class="cw-cover" src="${proxyImg(cover)}" loading="eager" alt=""
+            ? `<img class="cw-cover" src="${esc(proxyImg(cover))}" loading="eager" alt=""
                    onload="this.parentElement.classList.add('cover-loaded');"
                    onerror="this.remove();this.parentElement.classList.remove('has-cover');this.parentElement.classList.add('cover-error');">`
             : '';
@@ -1705,7 +1707,7 @@
             const rep = ranked.find(i => i.vod_pic) || ranked[0];
             const tile = document.createElement('div');
             tile.className = 'tv-tile portrait focusable';
-            const title = (rep.vod_name || '').replace(/"/g, '&quot;');
+            const title = esc(rep.vod_name);
             const allDead = items.every(i => healthScore(i.source_code || '') === Infinity);
             const badge = allDead ? '源不可用'
                 : (items.length > 1 ? items.length + ' 个源' : (rep.source_name || ''));
@@ -1716,7 +1718,7 @@
             const sub = subParts.join(' ');
             tile.innerHTML = `
                 <div class="thumb">
-                    <img src="${proxyImg(rep.vod_pic)}" loading="lazy"
+                    <img src="${esc(proxyImg(rep.vod_pic))}" loading="lazy"
                          onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';this.parentElement.classList.add('noimg');">
                     <div class="fallback" style="display:none">${title}</div>
                     <div class="badge" style="color:${allDead ? '#ff7b76' : '#9cc2ff'}">${badge}</div>
@@ -2175,7 +2177,7 @@
             document.getElementById('detailTitle').textContent = info.title || r.vod_name || state.query;
             document.getElementById('detailMeta').innerHTML =
                 [info.year, info.area, info.type, r.source_name].filter(Boolean)
-                    .map(x => `<span>${x}</span>`).join('　');
+                    .map(x => `<span>${esc(x)}</span>`).join('　');
             document.getElementById('detailDesc').textContent =
                 (info.desc || '').replace(/<[^>]+>/g, '') || '暂无简介';
 

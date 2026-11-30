@@ -3,6 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!--
+      安全策略（第一阶段）：脚本仍允许内联（电视端页面还有内联 <script> 与 onerror=），
+      但外站脚本、object、base 注入、被嵌套 iframe 都被挡掉。
+      彻底收紧到 script-src 'self' 需要先清掉内联，见 FIX-PLAN.md 第 4.2 节。
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:; connect-src 'self' http: https:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
     <title>Veliora</title>
     <link rel="icon" href="image/logo.png">
     <link rel="stylesheet" href="css/tv.css?v=33">
@@ -142,7 +148,7 @@
     <!-- ============ 底层脚本（与主项目完全一致，直接复用） ============ -->
     <script src="libs/sha256.min.js"></script>
     <script>window._jsSha256 = window.sha256;</script>
-    <script src="js/config.js?v=9"></script>
+    <script src="js/config.js?v=10"></script>
     <script src="js/hash.js?v=1"></script>
     <script src="js/proxy-auth.js?v=5"></script>
     <script src="js/customer_site.js?v=3"></script>
@@ -161,6 +167,6 @@
 
     <!-- 电视版 UI 层（遥控器导航） -->
     <script src="js/pinyin-dict.js?v=1"></script>
-    <script src="js/tv-remote.js?v=72"></script>
+    <script src="js/tv-remote.js?v=73"></script>
 </body>
 </html>

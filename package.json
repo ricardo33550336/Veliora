@@ -1,7 +1,7 @@
 {
   "name": "veliora",
   "type": "module",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "description": "免费影视聚合 Android TV 应用（基于 LibreTV）",
   "author": "Z-wwwwww",
@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "nodemon server.mjs",
     "start": "node server.mjs",
-    "test": "node --test test/proxy-core.test.mjs test/proxy-adapters.test.mjs"
+    "test": "node --test test/proxy-core.test.mjs test/proxy-adapters.test.mjs test/proxy-guard.test.mjs test/sig-contract.test.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",

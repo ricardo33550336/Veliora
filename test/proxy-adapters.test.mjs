@@ -8,7 +8,7 @@ import { onRequest as cfOnRequest, onRequestOptions as cfOnOptions } from '../fu
 let server;
 let target;
 let encoded;
-let auth;
+let sig;
 const binary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]);
 
 async function sha256Hex(text) {
@@ -16,12 +16,23 @@ async function sha256Hex(text) {
     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+async function sigFor(password, tMs = Date.now()) {
+    const key = await crypto.subtle.importKey(
+        'raw', new TextEncoder().encode(await sha256Hex(password)),
+        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+    );
+    const raw = new Uint8Array(await crypto.subtle.sign(
+        'HMAC', key, new TextEncoder().encode('v1|' + Math.floor(tMs / 60000))
+    ));
+    return [...raw].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 before(async () => {
-    auth = await sha256Hex('test');
     Object.assign(process.env, {
         PASSWORD: 'test',
         BLOCKED_HOSTS: '',
         BLOCKED_IP_PREFIXES: '',
+        ALLOW_PRIVATE_TARGETS: 'true',
         MAX_RETRIES: '0',
         REQUEST_TIMEOUT: '2000',
         REQUEST_TOTAL_TIMEOUT: '5000',
@@ -37,6 +48,7 @@ before(async () => {
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     target = `http://127.0.0.1:${server.address().port}/bin`;
+    sig = await sigFor('test');
     encoded = encodeURIComponent(target);
 });
 
@@ -49,7 +61,7 @@ test('Netlify 适配器按 base64 返回二进制', async () => {
     const result = await netlifyHandler({
         httpMethod: 'GET',
         path: `/proxy/${encoded}`,
-        queryStringParameters: { auth, t: String(Date.now()) },
+        queryStringParameters: { sig, t: String(Date.now()) },
         headers: {},
     });
     assert.equal(result.statusCode, 200);
@@ -75,7 +87,7 @@ test('Vercel 适配器输出 Buffer', async () => {
     await vercelHandler({
         method: 'GET',
         url: `/proxy/${encoded}`,
-        query: { '...path': [encoded], auth, t: String(Date.now()) },
+        query: { '...path': [encoded], sig, t: String(Date.now()) },
         headers: {},
     }, res);
     assert.equal(res.statusCode, 200);
@@ -84,7 +96,7 @@ test('Vercel 适配器输出 Buffer', async () => {
 
 test('Cloudflare 适配器返回原始字节', async () => {
     const result = await cfOnRequest({
-        request: new Request(`https://example.com/proxy/${encoded}?auth=${auth}&t=${Date.now()}`),
+        request: new Request(`https://example.com/proxy/${encoded}?sig=${await sigFor('test')}&t=${Date.now()}`),
         env: process.env,
     });
     assert.equal(result.status, 200);

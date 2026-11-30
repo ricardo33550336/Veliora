@@ -25,8 +25,10 @@ export async function onRequest(context) {
 
     const result = await handleProxyRequest({
         targetUrl: decodeTargetUrl(encoded),
-        auth: url.searchParams.get('auth'),
+        sig: url.searchParams.get('sig'),
         timestamp: url.searchParams.get('t'),
+        clientIp: (request.headers.get('cf-connecting-ip') || '')
+            || (request.headers.get('x-forwarded-for') || '').split(',')[0].trim(),
         env,
         method: request.method,
     });

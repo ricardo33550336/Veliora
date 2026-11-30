@@ -39,9 +39,19 @@ class ProxyHandler {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
 
-        // server.mjs BLOCKED_HOSTS / BLOCKED_IP_PREFIXES 同款默认值
+        // server.mjs BLOCKED_HOSTS 同款默认值
         private val BLOCKED_HOSTS = setOf("localhost", "127.0.0.1", "0.0.0.0", "::1")
-        private val BLOCKED_IP_PREFIXES = listOf("192.168.", "10.", "172.")
+        // 额外的前缀黑名单（与 .env.example 的 BLOCKED_IP_PREFIXES 对应，一般留空）
+        private val BLOCKED_IP_PREFIXES = listOf<String>()
+
+        // 只挡「本机 + 链路本地」。APK 的代理跑在手机上，用户把采集源放在局域网
+        // （http://192.168.1.10:8080/api.php/provide/vod）是合法用法；
+        // 公网部署才需要连 RFC1918 一起挡（见 lib/proxy-core.mjs 的 BLOCKED_V4_RANGES）。
+        private val BLOCKED_V4_RANGES = listOf(
+            0x00000000L to 8,      // 0.0.0.0/8
+            0x7f000000L to 8,      // 127/8
+            0xa9fe0000L to 16      // 169.254/16（云元数据）
+        )
 
         // server.mjs FILTERED_HEADERS + WebView 不适用的传输层头
         private val FILTERED_HEADERS = setOf(
@@ -401,7 +411,12 @@ class ProxyHandler {
         }
     }
 
-    /** 对齐 server.mjs isValidUrl：仅 http/https，拦截本机与内网地址 */
+    /**
+     * 对齐 lib/proxy-core.mjs 的 isValidTargetUrl：仅 http/https，拦截本机地址。
+     * 与 JS 侧不同的地方：**不封 RFC1918**，因为局域网采集源是 APK 的合法用法。
+     * 必须先把 host 归一化（去括号 / 去尾点 / IPv4-mapped 展开），否则
+     * [::ffff:127.0.0.1] 这类写法会漏过去（java.net.URI 不会替你归一化）。
+     */
     private fun isValidUrl(url: String): Boolean {
         val parsed = try {
             URI(url)
@@ -410,9 +425,76 @@ class ProxyHandler {
         }
         if (parsed.scheme != "http" && parsed.scheme != "https") return false
         val host = parsed.host ?: return false
-        if (host in BLOCKED_HOSTS) return false
-        if (BLOCKED_IP_PREFIXES.any { host.startsWith(it) }) return false
-        return true
+        return !isBlockedHost(host)
+    }
+
+    private fun isBlockedHost(raw: String): Boolean {
+        val host = raw.lowercase().removeSurrounding("[", "]").trimEnd('.')
+        if (host.isEmpty()) return true
+        if (host in BLOCKED_HOSTS) return true
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+            host.endsWith(".internal") || host.endsWith(".home.arpa")) return true
+        if (BLOCKED_IP_PREFIXES.any { host.startsWith(it) }) return true
+        if (host.contains(':')) return isBlockedV6(host)
+        if (host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) return isBlockedV4(host)
+        // 纯数字写法（http://2130706433/）：InetAddress 会当 IPv4 解析，这里提前拦
+        if (host.all { it.isDigit() }) {
+            val n = host.toLongOrNull() ?: return true
+            if (n in 0..0xFFFFFFFFL) return isBlockedV4(dottedFromLong(n))
+        }
+        return false
+    }
+
+    private fun dottedFromLong(value: Long): String =
+        listOf((value shr 24) and 255L, (value shr 16) and 255L, (value shr 8) and 255L, value and 255L)
+            .joinToString(".")
+
+    private fun isBlockedV4(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        var ip = 0L
+        for (part in parts) {
+            val v = part.toIntOrNull() ?: return false
+            if (v !in 0..255) return false
+            ip = ip * 256 + v
+        }
+        return BLOCKED_V4_RANGES.any { (net, bits) ->
+            val mask = if (bits == 0) 0L else (0xFFFFFFFFL shl (32 - bits)) and 0xFFFFFFFFL
+            (ip and mask) == net
+        }
+    }
+
+    /** ::ffff:127.0.0.1 / ::ffff:7f00:1 / ::127.0.0.1 → 对应的 IPv4 字符串 */
+    private fun mappedV4(host: String): String? {
+        val rest = when {
+            host.startsWith("::ffff:") -> host.substring(7)
+            host.startsWith("::") -> host.substring(2)
+            else -> return null
+        }
+        if (rest.isEmpty()) return null
+        if (rest.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))) return rest
+        val groups = rest.split(':')
+        if (groups.size == 2 && groups.all { it.matches(Regex("[0-9a-f]{1,4}")) }) {
+            val hi = groups[0].toInt(16)
+            val lo = groups[1].toInt(16)
+            return listOf((hi shr 8) and 255, hi and 255, (lo shr 8) and 255, lo and 255)
+                .joinToString(".")
+        }
+        if (groups.size == 1 && groups[0].matches(Regex("[0-9a-f]{1,4}"))) {
+            val lo = groups[0].toInt(16)
+            return listOf(0, 0, (lo shr 8) and 255, lo and 255).joinToString(".")
+        }
+        return null
+    }
+
+    private fun isBlockedV6(host: String): Boolean {
+        if (host == "::" || host == "::1") return true
+        mappedV4(host)?.let { return isBlockedV4(it) }
+        val first = host.substringBefore(':').toIntOrNull(16) ?: return false
+        if ((first and 0xffc0) == 0xfe80) return true     // fe80::/10
+        if ((first and 0xfe00) == 0xfc00) return true     // fc00::/7
+        if ((first and 0xff00) == 0xff00) return true     // ff00::/8
+        return false
     }
 
     /** 豆瓣匿名 cookie bid：11 位小写字母数字 */

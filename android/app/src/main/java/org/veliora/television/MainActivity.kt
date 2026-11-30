@@ -95,6 +95,11 @@ class MainActivity : Activity() {
 
     // 重建 WebView 后要回到的页面（通常是首页；回退网页播放器时是 player.html）
     private var lastPageUrl = START_URL
+
+    // 当前主文档 URL：只在 UI 线程更新。JS 桥跑在 JavaBridge 线程，
+    // 那里不能碰 WebView 的方法，所以桥的权限判断用这份快照。
+    @Volatile
+    private var currentPageUrl: String = START_URL
     private var pageReady = false      // 当前文档已加载完（加载中不做探活，避免误判）
     private var pageEverReady = false  // 这个 WebView 实例至少成功加载过一个页面
 
@@ -149,6 +154,16 @@ class MainActivity : Activity() {
         FrameLayout.LayoutParams.MATCH_PARENT
     )
 
+    /**
+     * JS 桥只对「本机打包页」开放。
+     * 采集源是第三方内容，页面里任何一处注入都等于拿到了这些原生能力——
+     * 其中 setProxyEndpoint 能把整个出网链路改到攻击者服务器，影响最大。
+     * 注意：这挡的是「外站页面导航进来」，同页 XSS 仍要靠页面侧转义 + CSP。
+     */
+    private fun bridgeAllowed(): Boolean {
+        return currentPageUrl.startsWith("https://$HOST/")
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView(): WebView {
         val wv = WebView(this)
@@ -193,6 +208,7 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 pageReady = false
+                currentPageUrl = url
                 if (Uri.parse(url).host == HOST) lastPageUrl = url
             }
 
@@ -223,7 +239,10 @@ class MainActivity : Activity() {
         // 所以「导出配置」走 saveTextFile 写真实文件。
         wv.addJavascriptInterface(object {
             @JavascriptInterface
-            fun exitApp() = runOnUiThread { finish() }
+            fun exitApp() {
+                if (!bridgeAllowed()) return
+                runOnUiThread { finish() }
+            }
 
             /**
              * 设置远程转发端点。base 传空串=恢复本机直连。
@@ -232,6 +251,7 @@ class MainActivity : Activity() {
              */
             @JavascriptInterface
             fun setProxyEndpoint(base: String?, auth: String?) {
+                if (!bridgeAllowed()) return
                 proxy.setRemote(base, auth)
                 getSharedPreferences(SHELL_PREFS, MODE_PRIVATE).edit()
                     .putString(KEY_PROXY_REMOTE, base?.trim().orEmpty())
@@ -242,6 +262,7 @@ class MainActivity : Activity() {
             /** 供设置页显示当前出网方式；返回 "" 表示本机直连 */
             @JavascriptInterface
             fun getProxyEndpoint(): String {
+                if (!bridgeAllowed()) return ""
                 return getSharedPreferences(SHELL_PREFS, MODE_PRIVATE)
                     .getString(KEY_PROXY_REMOTE, "").orEmpty()
             }
@@ -253,6 +274,7 @@ class MainActivity : Activity() {
              */
             @JavascriptInterface
             fun warmup(url: String) {
+                if (!bridgeAllowed()) return
                 PlaybackPrefetch.warm(url)
             }
 
@@ -263,6 +285,7 @@ class MainActivity : Activity() {
              */
             @JavascriptInterface
             fun saveTextFile(fileName: String, content: String): String {
+                if (!bridgeAllowed()) return ""
                 val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     .ifBlank { "Veliora-Settings.json" }
                 return try {
@@ -296,6 +319,7 @@ class MainActivity : Activity() {
              */
             @JavascriptInterface
             fun fetchText(url: String, callbackId: String) {
+                if (!bridgeAllowed()) return
                 Thread {
                     val text = proxy.fetchText(url)
                     val js = "window.__velioraFetchText && window.__velioraFetchText(" +
