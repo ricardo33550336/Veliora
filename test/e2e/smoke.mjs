@@ -159,7 +159,23 @@ for (const headless of ['--headless=new', '--headless']) {
     await sleep(800);
   }
 }
-if (!cdp) throw new Error('Chrome DevTools 连不上（见上面的 stderr）');
+if (!cdp) {
+  let probe = '';
+  try {
+    const r = await fetch(`http://127.0.0.1:${PORT}/json/version`);
+    probe = r.status + ' ' + (await r.text()).slice(0, 200);
+  } catch (e) {
+    probe = 'fetch failed: ' + e.message + ' cause=' + ((e.cause && e.cause.code) || '');
+  }
+  console.error('[e2e] diag ' + JSON.stringify({
+    chrome: CHROME,
+    real: (() => { try { return fs.realpathSync(CHROME); } catch { return 'n/a'; } })(),
+    port: PORT,
+    probe,
+    stderrHead: chromeErr.slice(0, 1500),
+  }));
+  throw new Error('Chrome DevTools 连不上（见上面的 stderr）');
+}
 
 try {
   await cdp.send('Page.enable');
