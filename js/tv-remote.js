@@ -28,14 +28,10 @@
     const NATIVE_TV = () => typeof window.AndroidTV !== 'undefined';
     let epReversed = localStorage.getItem('episodesReversed') === 'true';
 
-    // 完整 5 字符转义：漏掉 < > ' 就等于给采集源留了一个注入点
-    const esc = s => String(s == null ? '' : s)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    // CSS url() 走的是 style 属性赋值（不经过 HTML 解析），做 HTML 转义会把 & 变成 &amp;
-    // 直接写进 URL → 服务端收不到 t 参数 → 401。这里只按 CSS 规则转义引号和反斜杠。
-    const cssUrl = s => String(s == null ? '' : s)
-        .replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    // 转义工具统一在 js/lib/escape.js（esc 用于 HTML，cssUrl 用于 style 属性），
+    // 由 test/escape.test.mjs 单测锁住——这两者混用会把 URL 里的 & 写成 &amp; 导致 401。
+    const { esc, cssUrl } = window.VelioraEscape ||
+        (() => { throw new Error('js/lib/escape.js 未加载，页面无法安全渲染'); })();
 
     // ---------- 统一图标（Material Design Icons 内联 SVG，随文字颜色，替代零散 emoji/字符） ----------
     const ICON_PATHS = {

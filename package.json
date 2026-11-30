@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "nodemon server.mjs",
     "start": "node server.mjs",
-    "test": "node --test test/proxy-core.test.mjs test/proxy-adapters.test.mjs test/proxy-guard.test.mjs test/sig-contract.test.mjs",
+    "test": "node --test test/proxy-core.test.mjs test/proxy-adapters.test.mjs test/proxy-guard.test.mjs test/sig-contract.test.mjs test/escape.test.mjs",
     "test:e2e": "node test/e2e/smoke.mjs"
   },
   "dependencies": {

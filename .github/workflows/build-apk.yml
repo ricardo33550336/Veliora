@@ -28,11 +28,12 @@ jobs:
       - name: Run tests
         run: npm test
 
-      # 用 headless Chrome 跑一遍页面：搜索/详情/海报/签名/CSP。
-      # 上一轮就是靠它发现"CSS url() 做了 HTML 转义 → & 变成 &amp; → 401"。
-      - name: Browser end-to-end smoke
-        continue-on-error: true   # 暂时不阻塞出包：先确认 ubuntu runner 上 Chrome 能连上
-        run: npm run test:e2e
+      # 说明：浏览器端到端冒烟（npm run test:e2e）目前只在本地跑，没进 CI。
+      # ubuntu-24.04 runner 上的系统 Chrome（158）在 --headless 下不暴露 DevTools
+      # 端口（/json/version 一直 ECONNREFUSED，且不打印 "DevTools listening"），
+      # 试过固定端口 / 端口 0 + stderr 解析 / --headless 回退都无效。
+      # 想在 CI 跑就要换成自带浏览器的方案（例如 Playwright + 缓存 chromium），
+      # 那属于额外依赖，暂不引入。对应的回归已用 test/escape.test.mjs 在单测层守住。
 
   build:
     name: Build Android APK

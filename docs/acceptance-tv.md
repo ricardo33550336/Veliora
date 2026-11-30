@@ -32,6 +32,8 @@ npm run test:e2e  # 14 pass：真 Chrome 跑 启动→搜索→详情→海报�
 
 `test:e2e` 会自动起一个本地 mock 采集源 + `server.mjs` + headless Chrome，
 截图落在 `$TMPDIR/veliora-e2e-shots/`（失败时先看截图）。
+它**只在本地跑**（CI 上的系统 Chrome 158 不暴露 DevTools 端口，原因写在 workflow 注释里）；
+它抓到的那个回归（CSS `url()` 被 HTML 转义 → `&amp;` → 401）现在由 `test/escape.test.mjs` 在 CI 守住。
 它覆盖不到 Android 专有部分，所以下面 A~I 只留 TV 上需要人眼确认的项。
 
 或者手动：“npm start” 后打开 `http://localhost:8080` 自己点。
