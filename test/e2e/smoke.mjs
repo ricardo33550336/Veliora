@@ -126,21 +126,42 @@ const app = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], {
 await waitReady(`http://127.0.0.1:${MOCK_PORT}/img/poster.png`);
 await waitReady(APP);
 
-// ---------- 启动 Chrome ----------
+// ---------- 启动 Chrome（headless=new 失败时退回 --headless）----------
 const PROFILE = path.join(os.tmpdir(), 'veliora-e2e-profile');
 fs.rmSync(PROFILE, { recursive: true, force: true });
-const chrome = spawn(CHROME, [
-  '--headless=new', `--remote-debugging-port=${PORT}`,
+
+const BASE_ARGS = [
+  `--remote-debugging-port=${PORT}`,
+  '--remote-allow-origins=*',
   `--user-data-dir=${PROFILE}`,
-  '--no-first-run', '--no-default-browser-check', '--disable-gpu',
-  '--no-sandbox', '--disable-dev-shm-usage',
+  '--no-first-run', '--no-default-browser-check',
+  '--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
+  '--disable-gpu', '--disable-software-rasterizer',
   '--window-size=1920,1080', '--hide-scrollbars',
   '--force-device-scale-factor=1',
-  APP,
-], { stdio: 'ignore' });
+];
+
+let chrome = null;
+let cdp = null;
+let chromeErr = '';
+outer:
+for (const headless of ['--headless=new', '--headless']) {
+  chromeErr = '';
+  chrome = spawn(CHROME, [headless, ...BASE_ARGS, APP], { stdio: ['ignore', 'ignore', 'pipe'] });
+  chrome.stderr.on('data', (d) => { chromeErr += d.toString(); if (chromeErr.length > 8000) chromeErr = chromeErr.slice(-8000); });
+  try {
+    cdp = await CDP.attach(PORT);
+    break outer;
+  } catch (e) {
+    console.error(`[e2e] Chrome(${headless}) 连接失败：${e.message}`);
+    if (chromeErr) console.error('[e2e] chrome stderr:\n' + chromeErr.slice(-2000));
+    chrome.kill('SIGKILL');
+    await sleep(800);
+  }
+}
+if (!cdp) throw new Error('Chrome DevTools 连不上（见上面的 stderr）');
 
 try {
-  const cdp = await CDP.attach(PORT);
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
   await cdp.send('Log.enable');
