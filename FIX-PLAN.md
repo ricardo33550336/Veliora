@@ -575,3 +575,34 @@ docs/history/p0-auth-ssrf.patch   （已应用，保留作改动记录）
 ├── test/sig-contract.test.mjs     +44  ← 三端签名契约（新增）
 └── package.json                    ±2  ← npm test 覆盖全部用例
 ```
+
+---
+
+## 13. 第三批执行记录（CSP 第二阶段 + 结构性改善）
+
+### 13.1 已完成（提交见 git log）
+
+| 项 | 内容 | 验证 |
+|---|---|---|
+| §4.2 B（CSP 第二步） | 页面里 0 个内联 `<script>`、0 个内联 `on*` 事件 → `script-src 'self'` | `test/csp.test.mjs`（7 条静态断言）+ e2e「无 CSP 违规」 |
+| 事件委托 | 新增 `js/lib/handlers.js`：`data-action` / `data-submit` / `data-img-error` / `data-img-load`，5 处带参动作走参数适配器 | e2e 断言「点击真的调到函数」「图片兜底生效」 |
+| 环境变量注入 | 内联 `<script>window.__ENV__.PASSWORD="…"</script>` → `<meta name="veliora-password-hash">`；服务端 / Vercel / Cloudflare / Netlify / APK 五处替换点同步 | `test/csp.test.mjs` 断言五处都不再替换旧写法；e2e 断言 meta 里是 64 位哈希 |
+| §8.3 死代码 | 删除 `js/pwa-register.js`、`service-worker.js`、`js/watch.js`、`watch.html`；`server.mjs` 白名单同步 | `test/csp.test.mjs` 断言白名单不再暴露 |
+| §8.3 SHA-256 合并 | 三套 → 一套：删 `libs/sha256.min.js`、`js/sha256.js`（后者在边缘运行时用 `window` 直接 ReferenceError），统一 `js/hash.js` | `test/sig-contract.test.mjs`（与 `node:crypto` 逐字节对齐） |
+| §8.2 缓存戳自动化 | `scripts/stamp-assets.mjs`（`npm run stamp` / `stamp:check`），`build-apk.sh` 前置执行，CI 校验 | `test/stamp.test.mjs`（5 条） |
+| §8.1 纯函数抽取 | `js/lib/escape.js`、`quality.js`、`dedupe.js`、`health.js`（只搬运不改逻辑） | `test/escape.test.mjs` + `test/lib-pure.test.mjs`（11 条） |
+| §8.4 措辞 | README 已经写明「前端密码只防误触，真正的边界是 `sig`」 | — |
+
+### 13.2 仍然推迟（不要顺手做）
+
+- **单元格渲染全面改 `textContent`**（§4.2 C）：现在靠 `esc()` 统一转义已足够；再改是 4000 行 UI 文件的大改，收益小于回归风险。
+- **打包器 / ESM 拆分 `tv-remote.js`**（§8.1 第 2、3 步）：纯函数已经抽出来了，剩下的都是 DOM + 遥控器状态机，拆了也难单测。
+- **CI 里跑浏览器冒烟**：ubuntu runner 的系统 Chrome 158 在 `--headless` 下不暴露 DevTools（`ECONNREFUSED`，且不打印 `DevTools listening`）。要进 CI 得换 Playwright 自带 chromium（新增依赖），回归现由 `test/escape.test.mjs` 在单测层守住。
+
+### 13.3 测试基线（本批结束）
+
+```
+$ npm test          → 50 pass / 0 fail
+$ npm run test:e2e  → 17 pass / 0 fail（真 Chrome）
+$ npm run stamp:check → 缓存戳都是最新的
+```

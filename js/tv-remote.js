@@ -60,26 +60,8 @@
     // ---------- 清晰度（方案 A：从 vod_remarks 自由文本里“猜”）----------
     // 注意：这是不可靠的启发式 —— 很多源的备注只有“更新至12集”，猜不出清晰度；
     // 命中才显示，猜不出就不显示。可靠做法（探测 m3u8 主播放列表的 RESOLUTION）见 TODO.md。
-    const QUALITY_ORDER = ['4K', '1080P', '720P', '480P'];
-    const QUALITY_RULES = [
-        { re: /2160[pP]|\b4K\b|\bUHD\b|超高清/, label: '4K' },
-        { re: /1080[pP]|\bFHD\b|全高清|蓝光|Blu-?Ray|\bBD\b|超清/, label: '1080P' },
-        { re: /720[pP]|\bHD\b|高清/, label: '720P' },
-        { re: /480[pP]|标清/, label: '480P' },
-    ];
-    function extractQuality(remarks) {
-        const s = String(remarks == null ? '' : remarks);
-        if (!s) return '';
-        for (const r of QUALITY_RULES) if (r.re.test(s)) return r.label;
-        return '';
-    }
-    // 同一部片多个源时，取最高的那个清晰度做徽章
-    function bestQualityOf(items) {
-        for (const label of QUALITY_ORDER) {
-            if ((items || []).some(it => extractQuality(it.vod_remarks) === label)) return label;
-        }
-        return '';
-    }
+    // 纯函数在 js/lib/quality.js（可单测）：从 vod_remarks 自由文本里猜清晰度
+    const { extractQuality, bestQualityOf } = window.VelioraQuality;
 
     // ---------- 本地存储门面（键名/格式与主项目完全一致） ----------
     const store = {
@@ -1516,29 +1498,8 @@
 
     // 多关键词结果合并去重（同源同 vod_id 视为同一条），按与关键词的贴合度排序：
     // 源的 wd= 是模糊匹配，会带回一堆沾边条目，纯按片名字典序排会把正主埋在中间
-    function mergeResults(lists, keyword) {
-        const seen = new Set(), all = [];
-        lists.flat().forEach(item => {
-            const k = (item.source_code || '') + '|' + (item.vod_id || item.vod_name || '');
-            if (seen.has(k)) return;
-            seen.add(k);
-            all.push(item);
-        });
-        const kw = (keyword || '').toLowerCase();
-        const rank = item => {
-            const n = (item.vod_name || '').toLowerCase();
-            if (!kw) return 3;
-            if (n === kw) return 0;
-            if (n.startsWith(kw)) return 1;
-            if (n.includes(kw)) return 2;
-            return 3;
-        };
-        all.sort((a, b) =>
-            rank(a) - rank(b) ||
-            (a.vod_name || '').localeCompare(b.vod_name || '') ||
-            (a.source_name || '').localeCompare(b.source_name || ''));
-        return all;
-    }
+    // 去重 + 贴合度排序在 js/lib/dedupe.js（可单测）
+    const { mergeResults } = window.VelioraDedupe;
 
     // 黄色内容过滤关键词（与上游 app.js 一致）
     const YELLOW_BANNED = ['伦理片', '福利', '里番动漫', '门事件', '萝莉少女', '制服诱惑', '国产传媒', 'cosplay', '黑丝诱惑', '无码', '日本无码', '有码', '日本有码', 'SWAG', '网红主播', '色情片', '同性片', '福利视频', '福利片'];
@@ -2969,20 +2930,13 @@
         try { localStorage.setItem(HEALTH_KEY, JSON.stringify(m)); } catch (e) {}
     }
 
-    /** 健康分：越小越好；未体检=null；体检失败=Infinity */
+    /** 健康分：越小越好；未体检=null；体检失败=Infinity（算法在 js/lib/health.js） */
     function healthScore(key) {
-        const h = getHealthMap()[key];
-        if (!h) return null;
-        if (Date.now() - (h.ts || 0) > HEALTH_STALE_MS) return null;
-        return h.ok ? (h.ms || 0) : Infinity;
+        return window.VelioraHealth.score(getHealthMap()[key], Date.now(), HEALTH_STALE_MS);
     }
 
     function healthBadge(key) {
-        const h = getHealthMap()[key];
-        if (!h || Date.now() - (h.ts || 0) > HEALTH_STALE_MS) return '';
-        if (!h.ok) return ' ✘';
-        const ms = h.ms || 0;
-        return ms > 4000 ? ' 慢' : (ms > 1500 ? ' ' + (ms / 1000).toFixed(1) + 's' : ' 快');
+        return window.VelioraHealth.badge(getHealthMap()[key], Date.now(), HEALTH_STALE_MS);
     }
 
     // 订阅源与手工源都落在 customAPIs，用 subscriptionId 区分：
