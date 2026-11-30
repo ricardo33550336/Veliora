@@ -131,7 +131,7 @@ const PROFILE = path.join(os.tmpdir(), 'veliora-e2e-profile');
 fs.rmSync(PROFILE, { recursive: true, force: true });
 
 const BASE_ARGS = [
-  `--remote-debugging-port=${PORT}`,
+  '--remote-debugging-port=0',   // 让 Chrome 自己挑端口，再从 stderr 解析实际地址（避免端口冲突/被占）
   '--remote-allow-origins=*',
   `--user-data-dir=${PROFILE}`,
   '--no-first-run', '--no-default-browser-check',
@@ -150,7 +150,16 @@ for (const headless of ['--headless=new', '--headless']) {
   chrome = spawn(CHROME, [headless, ...BASE_ARGS, APP], { stdio: ['ignore', 'ignore', 'pipe'] });
   chrome.stderr.on('data', (d) => { chromeErr += d.toString(); if (chromeErr.length > 8000) chromeErr = chromeErr.slice(-8000); });
   try {
-    cdp = await CDP.attach(PORT);
+    // 等 "DevTools listening on ws://127.0.0.1:PORT/devtools/browser/..."
+    const t0 = Date.now();
+    let devPort = 0;
+    while (Date.now() - t0 < 15000) {
+      const m = chromeErr.match(/DevTools listening on ws:\/\/([^/\s]+)\//);
+      if (m) { devPort = Number(String(m[1]).split(':').pop()); break; }
+      await sleep(120);
+    }
+    if (!devPort) throw new Error('chrome 未输出 DevTools 监听地址');
+    cdp = await CDP.attach(devPort);
     break outer;
   } catch (e) {
     console.error(`[e2e] Chrome(${headless}) 连接失败：${e.message}`);
@@ -167,8 +176,11 @@ if (!cdp) {
   } catch (e) {
     probe = 'fetch failed: ' + e.message + ' cause=' + ((e.cause && e.cause.code) || '');
   }
+  let version = '';
+  try { version = String((await import('node:child_process')).execFileSync(CHROME, ['--version'])).trim(); } catch {}
   console.error('[e2e] diag ' + JSON.stringify({
     chrome: CHROME,
+    version,
     real: (() => { try { return fs.realpathSync(CHROME); } catch { return 'n/a'; } })(),
     port: PORT,
     probe,
