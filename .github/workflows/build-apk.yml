@@ -28,6 +28,11 @@ jobs:
       - name: Run tests
         run: npm test
 
+      # 手写 ?v= 迟早忘：忘了就是「新 HTML 配旧 JS」，点按钮没反应还不报错。
+      # 这里只做检查（不自动改），改了 js/ 就要记得 npm run stamp。
+      - name: Check asset cache stamps
+        run: npm run stamp:check
+
       # 说明：浏览器端到端冒烟（npm run test:e2e）目前只在本地跑，没进 CI。
       # ubuntu-24.04 runner 上的系统 Chrome（158）在 --headless 下不暴露 DevTools
       # 端口（/json/version 一直 ECONNREFUSED，且不打印 "DevTools listening"），

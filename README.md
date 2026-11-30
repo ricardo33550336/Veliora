@@ -139,6 +139,7 @@ scripts\stop.bat
 ├── css/tv.css               # 电视版样式
 ├── index.html / player.html # 页面（同时用于 Web 与 APK assets）
 ├── js/ libs/ image/         # 上游核心逻辑（聚合搜索/播放/豆瓣/代理鉴权）
+│   └── js/lib/              # 可单测的纯函数：escape（转义）/handlers（事件委托）
 ├── image/screenshots/       # README 界面截图（见 CREDITS.md 素材署名）
 ├── scripts/                 # 一键脚本：start/stop/build-apk/install-tv
 └── server.mjs               # 本地/公网部署用 Node 服务（含代理端点）

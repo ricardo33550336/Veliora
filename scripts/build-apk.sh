@@ -54,6 +54,11 @@ echo "sdk.dir=$ANDROID_HOME" > "$ANDROID_DIR/local.properties"
 # ---------------------------------------------------------------
 # 1. 同步网页资源到 assets/（assets 根目录 = Web 根目录）
 # ---------------------------------------------------------------
+# 先按内容哈希刷新 ?v= 缓存戳，再拷贝：手写版本号迟早忘，
+# 忘了的后果是 WebView 拿旧 JS 配新 HTML（按钮点了没反应，还不报错）。
+info "刷新静态资源缓存戳..."
+node "$ROOT/scripts/stamp-assets.mjs" || { error "缓存戳刷新失败"; exit 1; }
+
 info "同步网页资源..."
 rm -rf "$ASSETS_DIR"
 mkdir -p "$ASSETS_DIR"
