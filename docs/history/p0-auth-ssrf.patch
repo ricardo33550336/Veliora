@@ -1,0 +1,917 @@
+--- a/lib/proxy-core.mjs
++++ b/lib/proxy-core.mjs
+@@ -30,7 +30,7 @@
+ ]);
+ 
+ const MAX_BODY_BYTES = 20 * 1024 * 1024;   // 代理只走图片/JSON/m3u8，视频分片不经过这里
+-const AUTH_MAX_AGE_MS = 10 * 60 * 1000;
++const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
+ 
+ // 模块级状态：在同一个 Lambda/Worker 实例内共享；跨实例不共享，属于尽力而为的熔断。
+ const breakers = new Map();   // host -> { fails, openUntil, probing }
+@@ -53,7 +53,7 @@
+     return String(raw).split(',').map(s => s.trim()).filter(Boolean);
+ }
+ 
+-function readConfig(env) {
++export function readConfig(env) {
+     return {
+         password: env.PASSWORD || '',
+         timeout: positiveIntEnv(env, 'REQUEST_TIMEOUT', 8000),
+@@ -68,7 +68,17 @@
+             '(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+         debug: env.DEBUG === 'true',
+         blockedHosts: new Set(csvEnv(env, 'BLOCKED_HOSTS', 'localhost,127.0.0.1,0.0.0.0,::1,[::1]')),
+-        blockedPrefixes: csvEnv(env, 'BLOCKED_IP_PREFIXES', '192.168.,10.,172.'),
++        // 保留给“额外要挡的域名/前缀”，内网网段改由 isBlockedHost() 按 IP 判定
++        blockedPrefixes: csvEnv(env, 'BLOCKED_IP_PREFIXES', ''),
++        // 目标白名单（逗号分隔，含子域）。非空时只允许白名单内的 host。
++        allowHosts: csvEnv(env, 'ALLOW_HOSTS', ''),
++        // 仅测试/自建内网调试用：允许访问私有网段
++        allowPrivateTargets: env.ALLOW_PRIVATE_TARGETS === 'true',
++        // 时间签名窗口（±秒）。客户端每 15s 刷新、签名按分钟分桶，90s 足够
++        authWindow: positiveIntEnv(env, 'AUTH_WINDOW', 90) * 1000,
++        maxRedirects: intEnv(env, 'MAX_REDIRECTS', 4),
++        // 每个来源 IP 每分钟请求上限，0 = 不限
++        ratePerMin: intEnv(env, 'RATE_PER_MIN', 0),
+     };
+ }
+ 
+@@ -91,21 +101,152 @@
+     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+ }
+ 
+-async function validateAuth(auth, timestamp, cfg) {
+-    if (!cfg.password) return false;
+-    if (!auth) return false;
++async function passwordHash(cfg) {
+     if (cachedPassword !== cfg.password) {
+         cachedPasswordHash = await sha256Hex(cfg.password);
+         cachedPassword = cfg.password;
+     }
+-    if (auth !== cachedPasswordHash) return false;
+-    if (timestamp) {
+-        const t = parseInt(timestamp, 10);
+-        if (!Number.isFinite(t) || Date.now() - t > AUTH_MAX_AGE_MS) return false;
++    return cachedPasswordHash;
++}
++
++// HMAC-SHA256 十六进制。key 用「密码哈希的 ASCII 字节」= 与 js/hash.js、
++// ProxyHandler.kt（HmacSHA256 + SecretKeySpec(hash.getBytes())）完全一致。
++async function hmacSha256Hex(keyStr, msg) {
++    const key = await globalThis.crypto.subtle.importKey(
++        'raw', new TextEncoder().encode(keyStr),
++        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
++    );
++    const raw = new Uint8Array(await globalThis.crypto.subtle.sign(
++        'HMAC', key, new TextEncoder().encode(msg)
++    ));
++    return [...raw].map(b => b.toString(16).padStart(2, '0')).join('');
++}
++
++// 定长比较：字符串 !== 会在第一个不同字节处提前返回，等价于泄漏前缀
++function timingSafeEqualHex(a, b) {
++    if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
++    let diff = 0;
++    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
++    return diff === 0;
++}
++
++/**
++ * 时间签名校验（唯一被接受的鉴权方式）：
++ *     sig = HMAC-SHA256(sha256(PASSWORD), "v1|<分钟桶>")
++ * 静态 auth=sha256(PASSWORD) 是永久钥匙，一律拒绝。
++ */
++async function validateSig(sig, timestamp, cfg) {
++    if (!cfg.password) return false;
++    if (!sig || !/^[a-f0-9]{64}$/i.test(sig)) return false;
++    if (!timestamp) return false;                       // 必须带 t，否则等于永久有效
++    const t = parseInt(timestamp, 10);
++    if (!Number.isFinite(t)) return false;
++    if (Math.abs(Date.now() - t) > cfg.authWindow) return false;   // 过去和未来都卡
++
++    const hash = await passwordHash(cfg);
++    const nowBucket = Math.floor(Date.now() / 60000);
++    const tBucket = Math.floor(t / 60000);
++    const buckets = new Set([nowBucket - 1, nowBucket, nowBucket + 1, tBucket]);
++    for (const bucket of buckets) {
++        if (timingSafeEqualHex(sig.toLowerCase(),
++            await hmacSha256Hex(hash, 'v1|' + bucket))) return true;
+     }
+-    return true;
++    return false;
++}
++
++// ---------- 目标地址防护（SSRF）----------
++// 不用字符串前缀：先认出「这串到底是不是 IP」，再按网段判断。
++const BLOCKED_V4_RANGES = [
++    [0x00000000, 8],    // 0.0.0.0/8
++    [0x0a000000, 8],    // 10/8
++    [0x64400000, 10],   // 100.64/10 CGNAT
++    [0x7f000000, 8],    // 127/8
++    [0xa9fe0000, 16],   // 169.254/16 链路本地（云元数据 169.254.169.254）
++    [0xac100000, 12],   // 172.16/12（不再误封整个 172/8）
++    [0xc0000000, 24],   // 192.0.0/24
++    [0xc0a80000, 16],   // 192.168/16
++    [0xc6120000, 15],   // 198.18/15 benchmark
++    [0xe0000000, 4],    // 224/4 组播
++    [0xf0000000, 4],    // 240/4 保留 + 255.255.255.255
++];
++
++function ipv4ToInt(host) {
++    const parts = host.split('.');
++    if (parts.length !== 4) return null;
++    let n = 0;
++    for (const part of parts) {
++        if (!/^\d{1,3}$/.test(part)) return null;
++        const v = Number(part);
++        if (v > 255) return null;
++        n = n * 256 + v;
++    }
++    return n >>> 0;
++}
++
++function isBlockedV4(host) {
++    const ip = ipv4ToInt(host);
++    if (ip === null) return false;       // 不是字面量 IPv4（交给 DNS，见文档的残余风险）
++    return BLOCKED_V4_RANGES.some(([net, bits]) => {
++        const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
++        return ((ip & mask) >>> 0) === net;
++    });
++}
++
++function hexGroupToV4(hi, lo) {
++    const n = ((parseInt(hi, 16) << 16) | parseInt(lo, 16)) >>> 0;
++    return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
++}
++
++/** 从 IPv6 里取出被映射的 IPv4（::ffff:127.0.0.1 / ::ffff:7f00:1 / ::127.0.0.1） */
++function mappedV4(host) {
++    let rest = null;
++    if (host.startsWith('::ffff:')) rest = host.slice(7);
++    else if (host.startsWith('::')) rest = host.slice(2);
++    if (!rest) return null;
++    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(rest)) return rest;
++    const groups = rest.split(':');
++    if (groups.length === 2 && groups.every(g => /^[0-9a-f]{1,4}$/.test(g))) {
++        return hexGroupToV4(groups[0], groups[1]);
++    }
++    if (groups.length === 1 && /^[0-9a-f]{1,4}$/.test(groups[0])) {
++        return hexGroupToV4('0', groups[0]);
++    }
++    return null;
+ }
+ 
++function isBlockedV6(host) {
++    if (host === '::' || host === '::1') return true;
++    const mapped = mappedV4(host);
++    if (mapped) return isBlockedV4(mapped);      // 关键：IPv4-mapped 必须先展开成 IPv4
++    const first = parseInt(host.split(':')[0] || '0', 16);
++    if (!Number.isFinite(first)) return false;
++    if ((first & 0xffc0) === 0xfe80) return true;   // fe80::/10
++    if ((first & 0xfe00) === 0xfc00) return true;   // fc00::/7
++    if ((first & 0xff00) === 0xff00) return true;   // ff00::/8
++    return false;
++}
++
++function isBlockedHost(hostname, cfg) {
++    const host = String(hostname || '').toLowerCase()
++        .replace(/^\[|\]$/g, '').replace(/\.$/, '');
++    if (!host) return true;
++    if (cfg.blockedHosts.has(host)) return true;
++    if (host === 'localhost' || host.endsWith('.localhost') ||
++        host.endsWith('.local') || host.endsWith('.internal') ||
++        host.endsWith('.home.arpa')) return true;
++    if (cfg.blockedPrefixes.some(p => host.startsWith(p))) return true;
++    if (!cfg.allowPrivateTargets) {
++        if (host.includes(':')) return isBlockedV6(host);
++        if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return isBlockedV4(host);
++    }
++    return false;
++}
++
++function isAllowedHost(host, cfg) {
++    if (!cfg.allowHosts.length) return true;
++    return cfg.allowHosts.some(a => host === a || host.endsWith('.' + a));
++}
++
+ export function decodeTargetUrl(encodedPath) {
+     if (!encodedPath) return '';
+     let decoded = '';
+@@ -114,16 +255,34 @@
+     return /^https?:\/\//i.test(decoded) ? decoded : '';
+ }
+ 
+-function isValidTargetUrl(targetUrl, cfg) {
++export function isValidTargetUrl(targetUrl, cfg) {
+     let u;
+     try { u = new URL(targetUrl); }
+     catch { return false; }
+     if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+     const host = u.hostname.toLowerCase();
+-    if (cfg.blockedHosts.has(host)) return false;
+-    return !cfg.blockedPrefixes.some(prefix => host.startsWith(prefix));
++    if (isBlockedHost(host, cfg)) return false;
++    return isAllowedHost(host.replace(/\.$/, ''), cfg);
+ }
+ 
++// ---------- 每 IP 限速 ----------
++const rateBuckets = new Map();   // ip -> { win, n }
++
++function rateAllow(ip, cfg) {
++    if (!cfg.ratePerMin || !ip) return true;
++    const win = Math.floor(Date.now() / 60000);
++    const cur = rateBuckets.get(ip);
++    if (!cur || cur.win !== win) {
++        if (rateBuckets.size > 5000) {
++            for (const [k, v] of rateBuckets) if (v.win !== win) rateBuckets.delete(k);
++        }
++        rateBuckets.set(ip, { win, n: 1 });
++        return true;
++    }
++    cur.n += 1;
++    return cur.n <= cfg.ratePerMin;
++}
++
+ // ---------- host 熔断 ----------
+ 
+ function hostOf(url) {
+@@ -229,6 +388,34 @@
+ 
+ function sleep(ms) {
+     return new Promise(resolve => setTimeout(resolve, ms));
++}
++
++/**
++ * 手动跟跳转：每一跳都重新过一遍 SSRF 校验。
++ * 用 redirect:'follow' 时，外部站点可以 302 到内网，等于把防护绕开。
++ */
++async function fetchSafe(targetUrl, cfg, signal) {
++    let current = targetUrl;
++    for (let hop = 0; hop <= cfg.maxRedirects; hop++) {
++        if (!isValidTargetUrl(current, cfg)) {
++            throw Object.assign(new Error('无效的 URL'), { code: 'INVALID_TARGET', status: 400 });
++        }
++        const response = await fetch(current, {
++            method: 'GET',
++            headers: upstreamHeaders(current, cfg),
++            redirect: 'manual',
++            signal,
++        });
++        if (!REDIRECT_CODES.has(response.status)) return response;
++        const location = response.headers.get('location');
++        try { await response.body?.cancel(); } catch {}
++        if (!location) {
++            throw Object.assign(new Error('上游返回了空跳转地址'), { status: 502 });
++        }
++        current = new URL(location, current).toString();
++        log(cfg, `跟随跳转 (${hop + 1}/${cfg.maxRedirects}): ${current}`);
++    }
++    throw Object.assign(new Error('跳转次数过多'), { status: 502 });
+ }
+ 
+ async function fetchWithRetry(targetUrl, cfg, method) {
+@@ -251,12 +438,7 @@
+             Math.min(cfg.timeout, remaining)
+         );
+         try {
+-            const response = await fetch(targetUrl, {
+-                method: 'GET',
+-                headers: upstreamHeaders(targetUrl, cfg),
+-                redirect: 'follow',
+-                signal: controller.signal,
+-            });
++            const response = await fetchSafe(targetUrl, cfg, controller.signal);
+ 
+             // 429 / 5xx 是瞬时/被限流，值得退避重试；4xx 一律不重试
+             if ((response.status === 429 || response.status >= 500) &&
+@@ -336,6 +518,8 @@
+ 
+ function statusForError(error) {
+     const code = error && error.code;
++    if (code === 'INVALID_TARGET') return 400;
++    if (code === 'RATE_LIMITED') return 429;
+     if (code === 'ETIMEDOUT_TOTAL') return 504;
+     if (error && error.name === 'AbortError') return 504;
+     return 502;
+@@ -346,16 +530,18 @@
+  *
+  * @param {object} opts
+  * @param {string} opts.targetUrl 已解码的目标 URL
+- * @param {string} [opts.auth]   前端带来的密码哈希
+- * @param {string} [opts.timestamp] 前端带来的时间戳
++ * @param {string} [opts.sig]    时间签名 HMAC-SHA256(sha256(PASSWORD), "v1|<分钟桶>")
++ * @param {string|number} [opts.timestamp] 签名对应的毫秒时间戳
++ * @param {string} [opts.clientIp] 来源 IP（用于限速；取自 x-forwarded-for / cf-connecting-ip）
+  * @param {object} [opts.env]    环境变量（Node 传 process.env，Cloudflare 传 env）
+  * @param {string} [opts.method] 只支持 GET / HEAD
+  * @returns {Promise<{status:number, headers:Record<string,string>, body:Uint8Array}>}
+  */
+ export async function handleProxyRequest({
+     targetUrl,
+-    auth,
++    sig,
+     timestamp,
++    clientIp = '',
+     env = {},
+     method = 'GET',
+ } = {}) {
+@@ -365,10 +551,16 @@
+         return textResponse(405, '只支持 GET / HEAD');
+     }
+ 
+-    if (!(await validateAuth(auth, timestamp, cfg))) {
+-        return textResponse(401, '代理访问未授权：请检查密码配置或鉴权参数');
++    if (!rateAllow(clientIp, cfg)) {
++        return textResponse(429, '请求过于频繁，请稍后再试', {
++            'retry-after': '60',
++        });
+     }
+ 
++    if (!(await validateSig(sig, timestamp, cfg))) {
++        return textResponse(401, '代理访问未授权：签名无效或已过期');
++    }
++
+     if (!targetUrl || !isValidTargetUrl(targetUrl, cfg)) {
+         return textResponse(400, '无效的 URL');
+     }
+--- a/server.mjs
++++ b/server.mjs
+@@ -34,7 +34,8 @@
+ 
+ app.use((req, res, next) => {
+   res.setHeader('X-Content-Type-Options', 'nosniff');
+-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
++  res.setHeader('X-Frame-Options', 'DENY');
++  res.setHeader('Referrer-Policy', 'same-origin');
+   res.setHeader('X-XSS-Protection', '1; mode=block');
+   next();
+ });
+@@ -93,8 +94,10 @@
+   try {
+     const result = await handleProxyRequest({
+       targetUrl: decodeTargetUrl(req.params.encodedUrl),
+-      auth: req.query.auth,
++      sig: req.query.sig,
+       timestamp: req.query.t,
++      clientIp: String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
++        || req.socket.remoteAddress || '',
+       env: process.env,
+       method: req.method,
+     });
+@@ -110,9 +113,16 @@
+   }
+ });
+ 
+-app.use(express.static(path.join(__dirname), {
+-  maxAge: config.cacheMaxAge
+-}));
++// 静态资源逐目录挂载：绝不能再把 __dirname 整个暴露出去
++// （否则 /server.mjs、/test/、/scripts/、/node_modules/ 都能被直接下载）
++for (const dir of ['js', 'css', 'image', 'libs']) {
++  app.use(`/${dir}`, express.static(path.join(__dirname, dir), {
++    maxAge: config.cacheMaxAge
++  }));
++}
++app.get(['/manifest.json', '/robots.txt', '/service-worker.js'], (req, res) => {
++  res.sendFile(path.join(__dirname, req.path));
++});
+ 
+ app.use((err, req, res, next) => {
+   console.error('服务器错误:', err);
+--- a/api/proxy/[...path].mjs
++++ b/api/proxy/[...path].mjs
+@@ -11,6 +11,11 @@
+     'access-control-allow-headers': '*',
+ };
+ 
++function firstIp(headers = {}) {
++    const raw = headers['x-forwarded-for'] || headers['x-real-ip'] || '';
++    return String(Array.isArray(raw) ? raw[0] : raw).split(',')[0].trim();
++}
++
+ function extractEncodedPath(req) {
+     const pathData = req.query && req.query['...path'];
+     if (Array.isArray(pathData)) return pathData.join('/');
+@@ -35,8 +40,9 @@
+ 
+     const result = await handleProxyRequest({
+         targetUrl: decodeTargetUrl(extractEncodedPath(req)),
+-        auth: req.query && req.query.auth,
++        sig: req.query && req.query.sig,
+         timestamp: req.query && req.query.t,
++        clientIp: firstIp(req.headers),
+         env: process.env,
+         method: req.method || 'GET',
+     });
+--- a/netlify/functions/proxy.mjs
++++ b/netlify/functions/proxy.mjs
+@@ -14,6 +14,11 @@
+ const PROXY_PREFIX = '/proxy/';
+ const FUNCTION_PREFIX = '/.netlify/functions/proxy/';
+ 
++function firstIp(headers = {}) {
++    const raw = headers['x-forwarded-for'] || headers['x-nf-client-connection-ip'] || '';
++    return String(raw).split(',')[0].trim();
++}
++
+ function extractEncodedPath(event) {
+     const paths = [event.path || ''];
+     if (event.rawUrl) {
+@@ -39,8 +44,9 @@
+     const targetUrl = decodeTargetUrl(extractEncodedPath(event));
+     const result = await handleProxyRequest({
+         targetUrl,
+-        auth: params.auth,
++        sig: params.sig,
+         timestamp: params.t,
++        clientIp: firstIp(event.headers),
+         env: process.env,
+         method: event.httpMethod || 'GET',
+     });
+--- a/functions/proxy/[[path]].js
++++ b/functions/proxy/[[path]].js
+@@ -25,8 +25,10 @@
+ 
+     const result = await handleProxyRequest({
+         targetUrl: decodeTargetUrl(encoded),
+-        auth: url.searchParams.get('auth'),
++        sig: url.searchParams.get('sig'),
+         timestamp: url.searchParams.get('t'),
++        clientIp: (request.headers.get('cf-connecting-ip') || '')
++            || (request.headers.get('x-forwarded-for') || '').split(',')[0].trim(),
+         env,
+         method: request.method,
+     });
+--- a/js/config.js
++++ b/js/config.js
+@@ -114,11 +114,15 @@
+     return /(^|\.)(douban\.com|doubanio\.com|douban\.fm|iqiyi\.com|baidu\.com)(\/|:|$)/i.test(u);
+ }
+ 
+-/** 拼一条走本机代理的 URL（带站点密码哈希，APK 里原生会忽略鉴权） */
+-function localProxyUrl(target) {
+-    const hash = (window.__ENV__ && window.__ENV__.PASSWORD) || '';
++/**
++ * 拼一条走本机代理的 URL（带时间签名，APK 里原生会忽略鉴权）。
++ * 注意：静态 auth=sha256(密码) 是永久钥匙，服务端已拒绝，这里必须同步用 sig。
++ */
++function localProxyUrl(target) {
++    const sig = (window.ProxyAuth && window.ProxyAuth.bucketSigSync)
++        ? window.ProxyAuth.bucketSigSync() : '';
+     return PROXY_URL_LOCAL + encodeURIComponent(target)
+-        + '?auth=' + encodeURIComponent(hash) + '&t=' + Date.now();
++        + '?sig=' + encodeURIComponent(sig) + '&t=' + Date.now();
+ }
+ 
+ /**
+--- a/js/tv-remote.js
++++ b/js/tv-remote.js
+@@ -28,8 +28,10 @@
+     const NATIVE_TV = () => typeof window.AndroidTV !== 'undefined';
+     let epReversed = localStorage.getItem('episodesReversed') === 'true';
+ 
++    // 完整 5 字符转义：漏掉 < > ' 就等于给采集源留了一个注入点
+     const esc = s => String(s == null ? '' : s)
+-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
++        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
++        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+ 
+     // ---------- 统一图标（Material Design Icons 内联 SVG，随文字颜色，替代零散 emoji/字符） ----------
+     const ICON_PATHS = {
+@@ -636,10 +638,10 @@
+         // 右侧清晰主图层要大图（小图铺满 Billboard 会糊）
+         const cover = hdCover(item.cover);
+         const sharp = document.getElementById('heroBgSharp');
+-        if (sharp) sharp.style.backgroundImage = cover ? `url("${proxyImg(cover)}")` : '';
++        if (sharp) sharp.style.backgroundImage = cover ? `url("${esc(proxyImg(cover))}")` : '';
+         // 底层氛围图是 blur(18px) 糊掉的，用原图（豆瓣小图）就够：省掉一张大图的
+         // 下载与解码，电视上焦点每停一次都要换这张图，差别很明显
+-        bg.style.backgroundImage = item.cover ? `url("${proxyImg(item.cover)}")` : '';
++        bg.style.backgroundImage = item.cover ? `url("${esc(proxyImg(item.cover))}")` : '';
+         document.getElementById('heroTitle').textContent = item.title || 'Veliora';
+         document.getElementById('heroMeta').innerHTML =
+             (item.rate ? `<span class="rate">★ ${item.rate}</span>` : '') +
+@@ -737,10 +739,10 @@
+     function makeCard(item, portrait) {
+         const tile = document.createElement('div');
+         tile.className = 'tv-tile focusable' + (portrait ? ' portrait' : '');
+-        const safeTitle = (item.title || '').replace(/"/g, '&quot;');
++        const safeTitle = esc(item.title);
+         tile.innerHTML = `
+             <div class="thumb">
+-                <img src="${proxyImg(item.cover)}" loading="lazy"
++                <img src="${esc(proxyImg(item.cover))}" loading="lazy"
+                      onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';this.parentElement.classList.add('noimg');">
+                 <div class="fallback" style="display:none">${safeTitle}</div>
+                 ${item.rate ? `<div class="badge">★ ${item.rate}</div>` : ''}
+@@ -843,7 +845,7 @@
+         const epText = (Array.isArray(item.episodes) && item.episodes.length > 1)
+             ? `第${(item.episodeIndex || 0) + 1}集` : '';
+         const coverHtml = cover
+-            ? `<img class="cw-cover" src="${proxyImg(cover)}" loading="eager" alt=""
++            ? `<img class="cw-cover" src="${esc(proxyImg(cover))}" loading="eager" alt=""
+                    onload="this.parentElement.classList.add('cover-loaded');"
+                    onerror="this.remove();this.parentElement.classList.remove('has-cover');this.parentElement.classList.add('cover-error');">`
+             : '';
+@@ -1705,7 +1707,7 @@
+             const rep = ranked.find(i => i.vod_pic) || ranked[0];
+             const tile = document.createElement('div');
+             tile.className = 'tv-tile portrait focusable';
+-            const title = (rep.vod_name || '').replace(/"/g, '&quot;');
++            const title = esc(rep.vod_name);
+             const allDead = items.every(i => healthScore(i.source_code || '') === Infinity);
+             const badge = allDead ? '源不可用'
+                 : (items.length > 1 ? items.length + ' 个源' : (rep.source_name || ''));
+@@ -1716,7 +1718,7 @@
+             const sub = subParts.join(' ');
+             tile.innerHTML = `
+                 <div class="thumb">
+-                    <img src="${proxyImg(rep.vod_pic)}" loading="lazy"
++                    <img src="${esc(proxyImg(rep.vod_pic))}" loading="lazy"
+                          onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';this.parentElement.classList.add('noimg');">
+                     <div class="fallback" style="display:none">${title}</div>
+                     <div class="badge" style="color:${allDead ? '#ff7b76' : '#9cc2ff'}">${badge}</div>
+@@ -2175,7 +2177,7 @@
+             document.getElementById('detailTitle').textContent = info.title || r.vod_name || state.query;
+             document.getElementById('detailMeta').innerHTML =
+                 [info.year, info.area, info.type, r.source_name].filter(Boolean)
+-                    .map(x => `<span>${x}</span>`).join('　');
++                    .map(x => `<span>${esc(x)}</span>`).join('　');
+             document.getElementById('detailDesc').textContent =
+                 (info.desc || '').replace(/<[^>]+>/g, '') || '暂无简介';
+ 
+--- a/test/proxy-core.test.mjs
++++ b/test/proxy-core.test.mjs
+@@ -13,10 +13,26 @@
+     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+ }
+ 
++// 与 js/proxy-auth.js / ProxyHandler.kt 相同的算法：
++//   sig = HMAC-SHA256(sha256(PASSWORD), "v1|<分钟桶>")，key 是哈希字符串的 ASCII 字节
++async function sigFor(password, tMs = Date.now(), bucketDelta = 0) {
++    const keyStr = await sha256Hex(password);
++    const key = await crypto.subtle.importKey(
++        'raw', new TextEncoder().encode(keyStr),
++        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
++    );
++    const bucket = Math.floor(tMs / 60000) + bucketDelta;
++    const raw = new Uint8Array(await crypto.subtle.sign(
++        'HMAC', key, new TextEncoder().encode('v1|' + bucket)
++    ));
++    return [...raw].map(b => b.toString(16).padStart(2, '0')).join('');
++}
++
+ const env = {
+     PASSWORD: 'test',
+     BLOCKED_HOSTS: '',
+     BLOCKED_IP_PREFIXES: '',
++    ALLOW_PRIVATE_TARGETS: 'true',   // 测试要打本机 127.0.0.1 的临时服务
+     MAX_RETRIES: '2',
+     REQUEST_TIMEOUT: '2000',
+     REQUEST_TOTAL_TIMEOUT: '5000',
+@@ -24,10 +40,12 @@
+     BREAKER_COOLDOWN: '60',
+ };
+ 
+-let auth;
++let auth;   // 旧式静态哈希，只用于“必须被拒绝”的回归用例
++let sig;
+ 
+ before(async () => {
+     auth = await sha256Hex('test');
++    sig = await sigFor('test');
+     server = http.createServer((req, res) => {
+         if (req.url === '/bin') {
+             res.setHeader('content-type', 'image/png');
+@@ -60,7 +78,7 @@
+ });
+ 
+ test('二进制原样透传，content-encoding/length 由代理重算', async () => {
+-    const result = await handleProxyRequest({ targetUrl: `${base}/bin`, auth, env });
++    const result = await handleProxyRequest({ targetUrl: `${base}/bin`, sig, timestamp: Date.now(), env });
+     assert.equal(result.status, 200);
+     assert.deepEqual([...result.body], [...binary]);
+     assert.equal(result.headers['content-type'], 'image/png');
+@@ -69,7 +87,7 @@
+ });
+ 
+ test('JSON 原样透传', async () => {
+-    const result = await handleProxyRequest({ targetUrl: `${base}/json`, auth, env });
++    const result = await handleProxyRequest({ targetUrl: `${base}/json`, sig, timestamp: Date.now(), env });
+     assert.equal(result.status, 200);
+     assert.equal(new TextDecoder().decode(result.body), '{"ok":true}');
+ });
+@@ -79,9 +97,76 @@
+     assert.equal(result.status, 401);
+ });
+ 
++test('有效时间签名 → 200（P0 回归用例）', async () => {
++    const now = Date.now();
++    const result = await handleProxyRequest({
++        targetUrl: `${base}/json`, sig: await sigFor('test', now), timestamp: now, env,
++    });
++    assert.equal(result.status, 200);
++});
++
++test('静态 auth=sha256(密码) 一律拒绝（旧永久钥匙必须作废）', async () => {
++    const result = await handleProxyRequest({ targetUrl: `${base}/bin`, auth, env });
++    assert.equal(result.status, 401);
++});
++
++test('签名过期 / 来自未来 → 401（|now-t| 双向卡）', async () => {
++    for (const delta of [-10 * 60 * 1000, +10 * 60 * 1000]) {
++        const t = Date.now() + delta;
++        const result = await handleProxyRequest({
++            targetUrl: `${base}/json`, sig: await sigFor('test', t), timestamp: t, env,
++        });
++        assert.equal(result.status, 401, `delta=${delta}`);
++    }
++});
++
++test('签名必须配 t，缺 t → 401（否则等于永久有效）', async () => {
++    const result = await handleProxyRequest({
++        targetUrl: `${base}/json`, sig: await sigFor('test'), env,
++    });
++    assert.equal(result.status, 401);
++});
++
++test('跨分钟桶容错：上一分钟的签名仍然可用', async () => {
++    const t = Date.now();
++    const result = await handleProxyRequest({
++        targetUrl: `${base}/json`, sig: await sigFor('test', t, -1), timestamp: t, env,
++    });
++    assert.equal(result.status, 200);
++});
++
++test('错误密码算出的签名 → 401', async () => {
++    const t = Date.now();
++    const result = await handleProxyRequest({
++        targetUrl: `${base}/json`, sig: await sigFor('wrong', t), timestamp: t, env,
++    });
++    assert.equal(result.status, 401);
++});
++
++test('RATE_PER_MIN 生效：超限返回 429', async () => {
++    const limited = { ...env, RATE_PER_MIN: '1' };
++    const ok = await handleProxyRequest({
++        targetUrl: `${base}/json`, sig, timestamp: Date.now(), clientIp: '1.2.3.4', env: limited,
++    });
++    assert.equal(ok.status, 200);
++    const blocked = await handleProxyRequest({
++        targetUrl: `${base}/json`, sig, timestamp: Date.now(), clientIp: '1.2.3.4', env: limited,
++    });
++    assert.equal(blocked.status, 429);
++    assert.ok(blocked.headers['retry-after']);
++});
++
++test('ALLOW_HOSTS 白名单：不在名单内的目标直接 400', async () => {
++    const result = await handleProxyRequest({
++        targetUrl: `${base}/json`, sig, timestamp: Date.now(),
++        env: { ...env, ALLOW_HOSTS: 'douban.com' },
++    });
++    assert.equal(result.status, 400);
++});
++
+ test('503 退避重试后成功', async () => {
+     retryCount = 0;
+-    const result = await handleProxyRequest({ targetUrl: `${base}/retry`, auth, env });
++    const result = await handleProxyRequest({ targetUrl: `${base}/retry`, sig, timestamp: Date.now(), env });
+     assert.equal(result.status, 200);
+     assert.equal(new TextDecoder().decode(result.body), 'ok');
+     assert.equal(retryCount, 3);
+@@ -90,7 +175,7 @@
+ test('读响应体超时返回 504，不会一直挂住', async () => {
+     const started = Date.now();
+     const result = await handleProxyRequest({
+-        targetUrl: `${base}/hang`, auth,
++        targetUrl: `${base}/hang`, sig, timestamp: Date.now(),
+         env: { ...env, REQUEST_TIMEOUT: '400', REQUEST_TOTAL_TIMEOUT: '2000', MAX_RETRIES: '1' },
+     });
+     assert.equal(result.status, 504);
+@@ -99,7 +184,7 @@
+ 
+ test('默认拦截本机/内网地址', async () => {
+     const result = await handleProxyRequest({
+-        targetUrl: `${base}/bin`, auth,
++        targetUrl: `${base}/bin`, sig, timestamp: Date.now(),
+         env: { PASSWORD: 'test', BLOCKED_HOSTS: 'localhost,127.0.0.1,0.0.0.0,::1' },
+     });
+     assert.equal(result.status, 400);
+@@ -114,7 +199,7 @@
+     };
+     try {
+         const result = await handleProxyRequest({
+-            targetUrl: 'https://img1.doubanio.com/view/photo/x.jpg', auth, env,
++            targetUrl: 'https://img1.doubanio.com/view/photo/x.jpg', sig, timestamp: Date.now(), env,
+         });
+         assert.equal(result.status, 200);
+         assert.equal(captured.referer, 'https://movie.douban.com/');
+@@ -126,11 +211,11 @@
+ 
+ // 放最后：熔断会按 host 生效，避免影响前面的同 host 用例
+ test('403 连续失败后 host 熔断返回 503', async () => {
+-    const first = await handleProxyRequest({ targetUrl: `${base}/forbidden`, auth, env });
++    const first = await handleProxyRequest({ targetUrl: `${base}/forbidden`, sig, timestamp: Date.now(), env });
+     assert.equal(first.status, 403);
+-    const second = await handleProxyRequest({ targetUrl: `${base}/forbidden`, auth, env });
++    const second = await handleProxyRequest({ targetUrl: `${base}/forbidden`, sig, timestamp: Date.now(), env });
+     assert.equal(second.status, 403);
+-    const third = await handleProxyRequest({ targetUrl: `${base}/forbidden`, auth, env });
++    const third = await handleProxyRequest({ targetUrl: `${base}/forbidden`, sig, timestamp: Date.now(), env });
+     assert.equal(third.status, 503);
+     assert.ok(third.headers['retry-after']);
+ });
+--- a/test/proxy-adapters.test.mjs
++++ b/test/proxy-adapters.test.mjs
+@@ -8,7 +8,7 @@
+ let server;
+ let target;
+ let encoded;
+-let auth;
++let sig;
+ const binary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]);
+ 
+ async function sha256Hex(text) {
+@@ -16,12 +16,23 @@
+     return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+ }
+ 
++async function sigFor(password, tMs = Date.now()) {
++    const key = await crypto.subtle.importKey(
++        'raw', new TextEncoder().encode(await sha256Hex(password)),
++        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
++    );
++    const raw = new Uint8Array(await crypto.subtle.sign(
++        'HMAC', key, new TextEncoder().encode('v1|' + Math.floor(tMs / 60000))
++    ));
++    return [...raw].map(b => b.toString(16).padStart(2, '0')).join('');
++}
++
+ before(async () => {
+-    auth = await sha256Hex('test');
+     Object.assign(process.env, {
+         PASSWORD: 'test',
+         BLOCKED_HOSTS: '',
+         BLOCKED_IP_PREFIXES: '',
++        ALLOW_PRIVATE_TARGETS: 'true',
+         MAX_RETRIES: '0',
+         REQUEST_TIMEOUT: '2000',
+         REQUEST_TOTAL_TIMEOUT: '5000',
+@@ -37,6 +48,7 @@
+     });
+     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+     target = `http://127.0.0.1:${server.address().port}/bin`;
++    sig = await sigFor('test');
+     encoded = encodeURIComponent(target);
+ });
+ 
+@@ -49,7 +61,7 @@
+     const result = await netlifyHandler({
+         httpMethod: 'GET',
+         path: `/proxy/${encoded}`,
+-        queryStringParameters: { auth, t: String(Date.now()) },
++        queryStringParameters: { sig, t: String(Date.now()) },
+         headers: {},
+     });
+     assert.equal(result.statusCode, 200);
+@@ -75,7 +87,7 @@
+     await vercelHandler({
+         method: 'GET',
+         url: `/proxy/${encoded}`,
+-        query: { '...path': [encoded], auth, t: String(Date.now()) },
++        query: { '...path': [encoded], sig, t: String(Date.now()) },
+         headers: {},
+     }, res);
+     assert.equal(res.statusCode, 200);
+@@ -84,7 +96,7 @@
+ 
+ test('Cloudflare 适配器返回原始字节', async () => {
+     const result = await cfOnRequest({
+-        request: new Request(`https://example.com/proxy/${encoded}?auth=${auth}&t=${Date.now()}`),
++        request: new Request(`https://example.com/proxy/${encoded}?sig=${await sigFor('test')}&t=${Date.now()}`),
+         env: process.env,
+     });
+     assert.equal(result.status, 200);
+--- a/package.json
++++ b/package.json
+@@ -9,7 +9,7 @@
+   "scripts": {
+     "dev": "nodemon server.mjs",
+     "start": "node server.mjs",
+-    "test": "node --test test/proxy-core.test.mjs test/proxy-adapters.test.mjs"
++    "test": "node --test test/proxy-core.test.mjs test/proxy-adapters.test.mjs test/proxy-guard.test.mjs test/sig-contract.test.mjs"
+   },
+   "dependencies": {
+     "cors": "^2.8.5",
+--- /dev/null
++++ b/test/proxy-guard.test.mjs
+@@ -0,0 +1,61 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { isValidTargetUrl, readConfig } from '../lib/proxy-core.mjs';
++
++const cfg = readConfig({});                     // 默认配置：不放行私有网段
++const cfgAllowPrivate = readConfig({ ALLOW_PRIVATE_TARGETS: 'true', BLOCKED_HOSTS: '' });
++
++const blocked = [
++    'http://127.0.0.1/', 'http://127.0.0.1:8080/x',
++    'http://[::1]/', 'http://[::]/',
++    'http://[::ffff:127.0.0.1]/',          // ← 之前的绕过写法
++    'http://[::ffff:7f00:1]/',             // ← 同上，十六进制写法
++    'http://[0:0:0:0:0:ffff:127.0.0.1]/',
++    'http://[::ffff:169.254.169.254]/',
++    'http://169.254.169.254/latest/meta-data/',
++    'http://10.0.0.1/', 'http://10.255.255.255/',
++    'http://172.16.0.1/', 'http://172.31.255.255/',
++    'http://192.168.1.1/',
++    'http://100.64.0.1/',
++    'http://0.0.0.0/', 'http://0.1.2.3/',
++    'http://224.0.0.1/', 'http://255.255.255.255/',
++    'http://[fe80::1]/', 'http://[fc00::1]/', 'http://[fd12:3456::1]/',
++    'http://localhost/', 'http://foo.localhost/', 'http://nas.local/',
++    'http://metadata.internal/',
++    'file:///etc/passwd', 'ftp://example.com/', 'gopher://example.com/',
++    'javascript:alert(1)',
++];
++
++const allowed = [
++    'https://movie.douban.com/j/search_suggest?q=x',
++    'https://img1.doubanio.com/view/photo/x.jpg',
++    'https://example.com/api.php/provide/vod/at/xml/?wd=x',
++    'http://172.32.0.1/',        // 172/8 里 172.16/12 之外，不该被误封
++    'https://8.8.8.8/',          // 公网 IP 直连是合法的
++];
++
++test('SSRF：私有/本机/元数据地址全部拦截（含 IPv4-mapped IPv6）', () => {
++    for (const url of blocked) {
++        assert.equal(isValidTargetUrl(url, cfg), false, url);
++    }
++});
++
++test('SSRF：正常公网地址不受影响', () => {
++    for (const url of allowed) {
++        assert.equal(isValidTargetUrl(url, cfg), true, url);
++    }
++});
++
++test('ALLOW_PRIVATE_TARGETS 仅用于本机测试（仍挡显式 BLOCKED_HOSTS）', () => {
++    assert.equal(isValidTargetUrl('http://127.0.0.1:1234/', readConfig({ ALLOW_PRIVATE_TARGETS: 'true' })), false);
++    assert.equal(isValidTargetUrl('http://127.0.0.1:1234/', cfgAllowPrivate), true);
++    assert.equal(isValidTargetUrl('http://[::ffff:127.0.0.1]/', cfgAllowPrivate), true);
++});
++
++test('ALLOW_HOSTS 白名单：只放行名单内（含子域）', () => {
++    const c = readConfig({ ALLOW_HOSTS: 'douban.com,example.org' });
++    assert.equal(isValidTargetUrl('https://movie.douban.com/x', c), true);
++    assert.equal(isValidTargetUrl('https://img1.doubanio.com/x', c), false);
++    assert.equal(isValidTargetUrl('https://a.example.org/x', c), true);
++    assert.equal(isValidTargetUrl('https://evil-example.org/x', c), false);
++});
+--- /dev/null
++++ b/test/sig-contract.test.mjs
+@@ -0,0 +1,44 @@
++// 锁死“客户端签名算法”这份契约：js/proxy-auth.js 用 js/hash.js 的纯 JS HMAC，
++// 服务端用 WebCrypto，Android 用 javax.crypto。三者必须逐字节一致。
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { createHash, createHmac } from 'node:crypto';
++import { readFileSync } from 'node:fs';
++import vm from 'node:vm';
++
++const PASSWORD = 'test-password';
++const passwordHash = createHash('sha256').update(PASSWORD).digest('hex');
++
++function loadBrowserHash() {
++    const src = readFileSync(new URL('../js/hash.js', import.meta.url), 'utf8');
++    const sandbox = { window: {}, self: {}, globalThis: {} };
++    vm.createContext(sandbox);
++    vm.runInContext(src, sandbox);
++    return sandbox.window.VelioraHash;
++}
++
++test('js/hash.js 的 HMAC 与 Node crypto 一致（客户端/服务端同算法）', () => {
++    const { hmacSha256Hex } = loadBrowserHash();
++    for (const bucket of [0, 1, 29_000_000, 29_500_123]) {
++        const msg = 'v1|' + bucket;
++        const ref = createHmac('sha256', passwordHash).update(msg).digest('hex');
++        assert.equal(hmacSha256Hex(passwordHash, msg), ref, `bucket=${bucket}`);
++    }
++});
++
++test('固定测试向量（跨 JS / Kotlin / Go 三端共享）', async () => {
++    // 若算法变更，这个值必须一起改，并且三端同步改
++    const expected = createHmac('sha256', passwordHash).update('v1|29000000').digest('hex');
++    const { hmacSha256Hex } = loadBrowserHash();
++    assert.equal(hmacSha256Hex(passwordHash, 'v1|29000000'), expected);
++
++    const key = await crypto.subtle.importKey(
++        'raw', new TextEncoder().encode(passwordHash),
++        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
++    );
++    const raw = new Uint8Array(await crypto.subtle.sign(
++        'HMAC', key, new TextEncoder().encode('v1|29000000')
++    ));
++    const serverSide = [...raw].map(b => b.toString(16).padStart(2, '0')).join('');
++    assert.equal(serverSide, expected);
++});

@@ -117,7 +117,13 @@ scripts\stop.bat
 
 ### 公网部署（可选）
 
-保留了上游的全部部署能力（Vercel / Netlify / Cloudflare / Docker），方法见 [LibreSpark/LibreTV 部署文档](https://github.com/LibreSpark/LibreTV#-快速部署)。公网部署时**必须设置 `PASSWORD` 环境变量**，密码门与代理鉴权将正常生效，避免向不特定公众开放。
+保留了上游的全部部署能力（Vercel / Netlify / Cloudflare / Docker），方法见 [LibreSpark/LibreTV 部署文档](https://github.com/LibreSpark/LibreTV#-快速部署)。
+
+公网部署时**必须设置 `PASSWORD` 环境变量**，它是代理鉴权（时间签名）的唯一密钥；同时**强烈建议配置 `ALLOW_HOSTS`**（目标域名白名单）和 `RATE_PER_MIN`（每 IP 每分钟上限）。`ALLOW_HOSTS` 是目前唯一能防住 DNS rebinding 的手段——没有它，域名解析到内网 IP 时仍可能绕过内网拦截。
+
+> 注意区分两把「锁」：页面上的密码框只用来**防止家人/访客误触**（验证状态存在 localStorage，懂技术的人可以绕过）；**真正的安全边界是代理鉴权**。所以 `PASSWORD` 不设 = 代理对所有人开放。
+
+代理策略（鉴权算法、内网拦截网段、重试/熔断、错误文案）见 [`docs/proxy-contract.md`](docs/proxy-contract.md)。
 
 ## 📁 项目结构
 

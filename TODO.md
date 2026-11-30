@@ -2,6 +2,29 @@
 
 按优先级排列。已完成项见 git 记录；文末「已完成 / 已知限制」只记录现状，不是待办。
 
+## P0 鉴权对齐 + SSRF 加固 — 已实现，待 CI 实机验证
+
+审查报告 `CODE-REVIEW-ELI5.html` 与方案 `FIX-PLAN.md` 配套。本次改动（详见 `git diff`）：
+
+- **鉴权**：`lib/proxy-core.mjs` 改为只接受时间签名 `sig = HMAC-SHA256(sha256(PASSWORD), "v1|分钟桶")`，
+  删除静态 `auth`（永久钥匙）；4 个入口（server.mjs / Vercel / Netlify / Cloudflare）改传 `sig` + `clientIp`；
+  `js/config.js` 的豆瓣图片 URL 同步换签名；时间窗改成 `|now-t| <= AUTH_WINDOW(90s)` 且强制要求 `t`，比较改定长。
+- **SSRF**：改成 IP 网段判定（含 `::ffff:` 展开、`169.254/16` 云元数据、`172.16/12` 精确化），
+  跳转改为手动逐跳复验；新增 `ALLOW_HOSTS` 白名单与 `RATE_PER_MIN` 限速。
+- **XSS**：`esc()` 补齐 5 字符；5 处图片 URL 进属性/CSS `url()` 的地方全部转义；卡片标题走 `esc`。
+- **静态资源**：`server.mjs` 不再 `express.static(__dirname)`，改为 js/css/image/libs 白名单 + 三个根文件路由；
+  `X-Frame-Options` 提到 `DENY`，加 `Referrer-Policy`。
+- **CSP**：`index.html` / `player.html` 加第一阶段 CSP（允许内联，挡住外站脚本/object/base 注入）；
+  Vercel / Netlify / Cloudflare（根目录 `_headers`）/ server.mjs 都加了对应安全头。
+- **Android**：`MainActivity` 的 JS 桥加来源校验（只允许 appassets 页面）；`ProxyHandler` 的 host 校验归一化
+  （去括号/去尾点/IPv4-mapped 展开/纯数字 IP）。**注意 APK 不封 RFC1918**，局域网采集源是合法用法。
+- **测试**：13 → 27（新增签名、SSRF 矩阵、限速、白名单、三端签名契约）；CI 新增 test job，APK 构建 `needs: test`。
+- 版本：`package.json` / `js/config.js` 1.1.1 → 1.1.2（与 `android/app/build.gradle.kts` 对齐）；`?v=` 缓存戳已递增。
+
+**待验证**：本机无 JDK / Android SDK，Kotlin 改动只能靠 CI 出包验证；电视上需回归搜索/详情/豆瓣封面/非豆瓣海报四条通路。
+
+## P0 起播 / 切集提速 — 已实现，待实机验证
+
 ## P0 起播 / 切集提速 — 已实现，待实机验证
 
 **原来的等待**：点 OK → 起 Activity → ExoPlayer 发请求，master playlist + 子 playlist 两段

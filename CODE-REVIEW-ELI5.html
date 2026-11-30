@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Veliora 代码审查报告 · 说人话版</title>
+<style>
+  :root{
+    --bg:#0b0d12; --bg2:#11141b; --card:#161a23; --card2:#1b202b;
+    --line:#252b38; --text:#e8ecf4; --dim:#93a0b5; --dim2:#6b7789;
+    --accent:#5b9dff; --accent2:#8b6cff; --ok:#3ddc97; --warn:#ffc857; --bad:#ff6b6b; --info:#4dd4e8;
+    --p0:#ff5c5c; --p1:#ff9f43; --p2:#ffd166; --p3:#7fb2ff;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:
+      radial-gradient(1200px 600px at 15% -10%, #17203a 0%, transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, #221838 0%, transparent 55%),
+      var(--bg);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    line-height:1.75; font-size:16px;
+  }
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px 120px}
+
+  /* ---------- hero ---------- */
+  header.hero{padding:72px 0 40px;position:relative;overflow:hidden}
+  .kicker{display:inline-flex;align-items:center;gap:8px;font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);border:1px solid var(--line);padding:6px 12px;border-radius:999px;background:#ffffff08}
+  h1{font-size:clamp(32px,5vw,52px);line-height:1.15;margin:20px 0 10px;letter-spacing:-.02em}
+  h1 .grad{background:linear-gradient(100deg,#7db1ff,#b18cff 55%,#5be0c0);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:var(--dim);font-size:19px;max-width:760px}
+  .hero-meta{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}
+  .pill{font-size:13px;color:var(--dim);background:#ffffff08;border:1px solid var(--line);padding:6px 12px;border-radius:8px}
+  .pill b{color:var(--text);font-weight:600}
+
+  /* ---------- verdict ---------- */
+  .verdict{display:grid;grid-template-columns:260px 1fr;gap:28px;align-items:center;margin:34px 0 10px;padding:28px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(140deg,#1a2030,#141821 60%,#171326)}
+  @media(max-width:720px){.verdict{grid-template-columns:1fr}}
+  .grade{text-align:center}
+  .grade .big{font-size:72px;font-weight:800;line-height:1;letter-spacing:-.04em;background:linear-gradient(120deg,#ffd166,#ff9f43);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .grade .lbl{color:var(--dim);font-size:13px;letter-spacing:.18em;text-transform:uppercase;margin-top:6px}
+  .verdict p{margin:0;color:#cfd8e6}
+  .verdict p + p{margin-top:10px}
+  .verdict strong{color:#fff}
+
+  /* ---------- sections ---------- */
+  h2{font-size:26px;margin:56px 0 6px;letter-spacing:-.01em;display:flex;align-items:center;gap:12px}
+  h2 .num{font:600 13px/1 var(--mono);color:var(--accent);border:1px solid #2c4a7a;background:#12203a;padding:6px 9px;border-radius:8px}
+  h3{font-size:18px;margin:0 0 8px}
+  .lead{color:var(--dim);margin:0 0 22px}
+  hr.sep{border:none;border-top:1px solid var(--line);margin:52px 0 0}
+
+  /* ---------- cards ---------- */
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin:16px 0}
+  .card.flat{background:transparent;border-style:dashed}
+
+  /* ---------- metric grid ---------- */
+  .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:20px 0}
+  .metric{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .metric .v{font:700 26px/1.1 var(--mono);letter-spacing:-.02em}
+  .metric .k{font-size:12px;color:var(--dim);margin-top:8px;letter-spacing:.03em}
+  .metric .note{font-size:11px;color:var(--dim2);margin-top:4px}
+
+  /* ---------- diagram ---------- */
+  .diagram{background:linear-gradient(180deg,#12151d,#0e1117);border:1px solid var(--line);border-radius:16px;padding:24px;overflow-x:auto}
+  .diagram pre{font-family:var(--mono);font-size:12.5px;line-height:1.55;color:#b9c6d9;margin:0;white-space:pre}
+  .diagram .c1{color:#7db1ff}.diagram .c2{color:#b18cff}.diagram .c3{color:#5be0c0}.diagram .c4{color:#ffc857}.diagram .cd{color:#6b7789}
+
+  /* ---------- findings ---------- */
+  .finding{border:1px solid var(--line);border-radius:16px;background:var(--card);margin:18px 0;overflow:hidden}
+  .finding > .head{display:flex;align-items:center;gap:12px;padding:18px 22px;border-bottom:1px solid var(--line);background:#ffffff04}
+  .finding > .head h3{margin:0;font-size:18px}
+  .finding .body{padding:20px 22px}
+  .sev{font:700 11px/1 var(--mono);letter-spacing:.08em;padding:6px 9px;border-radius:6px;white-space:nowrap}
+  .sev.p0{background:#3a1414;color:var(--p0);border:1px solid #6b2222}
+  .sev.p1{background:#3a2410;color:var(--p1);border:1px solid #6b4318}
+  .sev.p2{background:#3a3212;color:var(--p2);border:1px solid #6b5f1c}
+  .sev.p3{background:#16243a;color:var(--p3);border:1px solid #2b4b7a}
+  .sev.ok{background:#0f2f22;color:var(--ok);border:1px solid #1d5b40}
+  .tag{font:500 11px/1 var(--mono);color:var(--dim);border:1px solid var(--line);padding:5px 8px;border-radius:6px}
+  .eli5{background:#101a2b;border-left:3px solid var(--info);border-radius:0 10px 10px 0;padding:14px 18px;margin:14px 0;color:#cfe0f4;font-size:15.5px}
+  .eli5 b{color:#fff}
+  .eli5 .who{display:block;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#6fa8d8;margin-bottom:4px}
+  .impact{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 6px;font-size:13px;color:var(--dim)}
+  .impact span{background:#ffffff06;border:1px solid var(--line);padding:4px 10px;border-radius:999px}
+  pre{background:#0a0d13;border:1px solid #1d2431;border-radius:10px;padding:14px 16px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.6;color:#c7d2e2;margin:14px 0}
+  pre .cmt{color:#6b7789}
+  pre .bad{color:#ff8b8b}
+  pre .good{color:#7ee2b0}
+  code{font-family:var(--mono);font-size:.9em;background:#ffffff0d;border:1px solid #232a38;padding:1px 5px;border-radius:5px}
+  pre code{background:none;border:none;padding:0}
+  .fix{background:#0f221a;border:1px solid #1d5b40;border-radius:12px;padding:16px 18px;margin-top:14px}
+  .fix .t{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#5fd6a1;margin-bottom:6px}
+  .fix ul{margin:8px 0 0;padding-left:20px}
+  .fix li{margin:4px 0;color:#cfe8dd}
+
+  /* ---------- table ---------- */
+  table{width:100%;border-collapse:collapse;margin:18px 0;font-size:14.5px}
+  th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--dim);font-weight:600;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase}
+  tr:hover td{background:#ffffff04}
+
+  /* ---------- scorecard ---------- */
+  .bars{display:grid;gap:14px;margin:20px 0}
+  .bar{display:grid;grid-template-columns:150px 1fr 54px;gap:14px;align-items:center}
+  @media(max-width:640px){.bar{grid-template-columns:110px 1fr 44px}}
+  .bar .n{font-size:14px;color:var(--dim)}
+  .bar .track{height:9px;background:#1b202b;border-radius:999px;overflow:hidden;border:1px solid #202632}
+  .bar .fill{height:100%;border-radius:999px}
+  .bar .s{font:600 13px var(--mono);color:var(--text);text-align:right}
+
+  ul.clean{padding-left:20px}
+  ul.clean li{margin:8px 0}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:760px){.two{grid-template-columns:1fr}}
+  .good-card{border:1px solid #1d5b40;background:linear-gradient(160deg,#0f241c,#121820);border-radius:14px;padding:20px 22px}
+  .good-card h3{color:#7ee2b0}
+  .bad-card{border:1px solid #4a2b2b;background:linear-gradient(160deg,#241314,#121820);border-radius:14px;padding:20px 22px}
+  footer{color:var(--dim2);font-size:13px;border-top:1px solid var(--line);margin-top:60px;padding-top:24px}
+  .toc{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin:24px 0}
+  .toc a{display:block;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;color:var(--text);font-size:14px}
+  .toc a:hover{border-color:#33507e;background:#1d2534;text-decoration:none}
+  .toc a span{display:block;font-size:11.5px;color:var(--dim);margin-top:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="kicker">● CodeGraph 代码审查 · 说人话版</div>
+  <h1>Veliora：一台<b class="grad">电视上的影视聚合器</b><br>体检报告</h1>
+  <p class="sub">基于 codegraph 知识图谱（49 文件 / 1786 符号 / 8031 条关系）做的结构与安全审查。所有“证据”都在本机真实跑过，不是猜的。</p>
+  <div class="hero-meta">
+    <span class="pill">版本 <b>1.1.1</b></span>
+    <span class="pill">语言 <b>JS / Kotlin</b></span>
+    <span class="pill">规模 <b>≈15.8k 行（不含压缩库）</b></span>
+    <span class="pill">测试 <b>13 个，全绿</b></span>
+    <span class="pill">结论 <b>工程品味在线，安全与测试是短板</b></span>
+  </div>
+
+  <div class="verdict">
+    <div class="grade">
+      <div class="big">B</div>
+      <div class="lbl">76 / 100</div>
+    </div>
+    <div>
+      <p><strong>一句话：</strong>这不是玩具项目——代理层有熔断、有总预算、有真实单测，注释甚至写清了“为什么这么改”（很难得）。但它在三个地方让人捏把汗：<strong>服务端和客户端的鉴权算法已经对不上</strong>、<strong>SSRF 防护能被一个 IPv6 写法绕过</strong>、<strong>采集源的数据被当成 HTML 直接塞进页面</strong>。</p>
+      <p>下面按“有多疼”排序。每条都配了大白话比喻、可复现证据、以及改法。</p>
+      <p style="margin-top:14px;font-size:14.5px;color:#9fe6c4;background:#0f2119;border:1px solid #1d5b40;border-radius:10px;padding:10px 14px">
+        已出具体修复方案：<a href="FIX-PLAN.md">FIX-PLAN.md</a> ＋ 补丁 <a href="docs/history/p0-auth-ssrf.patch">docs/history/p0-auth-ssrf.patch</a>。<br><b style="color:#7ee2b0">✅ 已执行</b>：补丁已应用、CI 已加测试步骤、Kotlin 桥与 host 校验已加固、CSP 已加。测试 13 → 27 全绿。（下方内容为修复前的审查快照。）
+      </p>
+    </div>
+  </div>
+
+  <nav class="toc">
+    <a href="#what">01 这玩意儿到底是个啥<span>用外卖比喻讲清架构</span></a>
+    <a href="#score">02 体检记分卡<span>六个维度，哪里强哪里虚</span></a>
+    <a href="#findings">03 问题清单<span>1×P0 + 2×P1 + 4×P2 + 3×P3</span></a>
+    <a href="#good">04 值得表扬的地方<span>别光骂，好的也要记住</span></a>
+    <a href="#plan">05 下一步怎么修<span>按性价比排序</span></a>
+    <a href="#method">06 方法与证据<span>命令、数据、可复现</span></a>
+  </nav>
+</header>
+
+<!-- ============================================================ -->
+<h2 id="what"><span class="num">01</span>这玩意儿到底是个啥</h2>
+<p class="lead">先讲清楚它在干什么，后面所有问题才看得懂。</p>
+
+<div class="eli5">
+  <span class="who">ELI5 · 五岁版</span>
+  想象你家电视上装了一个 <b>“影视外卖聚合 App”</b>。它自己<b>不做菜</b>（不存任何影片），只是把城里几十家小饭馆（采集源）的菜单汇总起来给你看。你点“宫保鸡丁”，它同时给 30 家饭馆打电话问“有这道菜吗”，谁先接电话就先把谁的菜端上来。<br><br>
+  麻烦在于：这些小饭馆有的在墙外（打不通），有的脾气古怪（必须假装成 Chrome 浏览器才肯接电话，还得带对 Referer）。所以它自己开了个<b>“中转柜台”</b>（代理）：你只跟柜台说话，柜台替你打电话。<br><br>
+  而这个项目最核心的两个卖点：<b>① 全部用遥控器完成</b>（电视上没有鼠标）；<b>② 4K 硬解直通</b>（用电视芯片解码，而不是浏览器软解）。
+</div>
+
+<div class="diagram">
+<pre>
+  <span class="cd">┌─────────────── 电视遥控器（只有 上下左右 + OK + 返回）───────────────┐</span>
+                                   │
+                                   ▼
+  <span class="c1">┌────────────────────────── Android APK（原生壳）──────────────────────────┐</span>
+  <span class="c1">│</span>  MainActivity.kt        WebView 装页面，遥控器按键注入 JS
+  <span class="c1">│</span>  PlayerActivity.kt      ExoPlayer 播放器（4K/HEVC 硬解，不走 WebView）
+  <span class="c1">│</span>  ProxyHandler.kt        本机代理：UA 伪装 / 豆瓣 Referer / 熔断 / 重试
+  <span class="c1">│</span>  PlaybackPrefetch.kt    起播预热：提前把 m3u8 拉进内存
+  <span class="c1">└───────────────────────────────────┬──────────────────────────────────────┘</span>
+                                      │ 加载
+                                      ▼
+  <span class="c2">┌──────────────────────────── 页面层（纯 JS，无框架）──────────────────────────┐</span>
+  <span class="c2">│</span>  tv-remote.js  ★3955 行   电视 UI：焦点导航、搜索、详情、设置、软键盘
+  <span class="c2">│</span>  player.js     ★2217 行   网页播放器（兜底）：ArtPlayer + hls.js + 广告过滤
+  <span class="c2">│</span>  api.js / search.js / subscription.js / douban.js / tvbox_parser.js
+  <span class="c2">└───────────────────────────────────┬──────────────────────────────────────┘</span>
+                                      │ fetch  同源 /proxy/&lt;编码后的目标URL&gt;
+                                      ▼
+  <span class="c3">┌──────────────────────────── 代理层（同一套策略，5 份实现）────────────────────┐</span>
+  <span class="c3">│</span>  lib/proxy-core.mjs  ← 唯一“真源”，server.mjs 和 3 个 Serverless 适配器都调它
+  <span class="c3">│</span>  ProxyHandler.kt     ← Kotlin 又手抄了一遍（UA / 黑名单 / 熔断 / 重试）
+  <span class="c3">└───────────────────────────────────┬──────────────────────────────────────┘</span>
+                                      ▼
+  <span class="c4">┌──────────── 30+ 个苹果CMS 采集站 / 豆瓣 / 爱奇艺 / 百度（外部，不可信）────────────┐</span>
+</pre>
+</div>
+
+<div class="metrics">
+  <div class="metric"><div class="v">49</div><div class="k">被索引文件</div><div class="note">codegraph，不含压缩库</div></div>
+  <div class="metric"><div class="v">1,164</div><div class="k">函数</div><div class="note">+24 类 +145 方法</div></div>
+  <div class="metric"><div class="v">8,031</div><div class="k">调用/依赖关系</div><div class="note">blast radius 可用</div></div>
+  <div class="metric"><div class="v">5</div><div class="k">份代理实现</div><div class="note">1 JS 核心 + 3 适配器 + 1 Kotlin</div></div>
+  <div class="metric"><div class="v">13</div><div class="k">自动化测试</div><div class="note">只覆盖代理层</div></div>
+  <div class="metric"><div class="v">0</div><div class="k">前端测试</div><div class="note">其中 3955 行是电视 UI</div></div>
+</div>
+
+<div class="card flat">
+  <h3>关键事实：这不是一个“网页”，是三层东西叠在一起</h3>
+  <p style="color:var(--dim);margin:0">同一份 <code>js/</code> 会在两个完全不同的环境里跑：<b>APK 里</b>（WebView + 原生桥 + 原生代理）和<b>浏览器/公网部署里</b>（真 <code>server.mjs</code> + 远程代理）。<b>本次审查里最严重的 bug，正是“同一套代码要在两个环境都成立”这件事翻车了</b>——客户端的鉴权已经升级成时间签名，服务端的 JS 代理却还在认旧钥匙。</p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="score"><span class="num">02</span>体检记分卡</h2>
+<p class="lead">分数不是玄学：每个维度下面都有一段“为什么”。</p>
+
+<div class="card">
+  <div class="bars">
+    <div class="bar"><div class="n">文档与意图</div><div class="track"><div class="fill" style="width:92%;background:linear-gradient(90deg,#3ddc97,#5be0c0)"></div></div><div class="s">9.2</div></div>
+    <div class="bar"><div class="n">性能工程</div><div class="track"><div class="fill" style="width:88%;background:linear-gradient(90deg,#3ddc97,#7ee2b0)"></div></div><div class="s">8.8</div></div>
+    <div class="bar"><div class="n">代理层设计</div><div class="track"><div class="fill" style="width:80%;background:linear-gradient(90deg,#5b9dff,#7db1ff)"></div></div><div class="s">8.0</div></div>
+    <div class="bar"><div class="n">可维护性</div><div class="track"><div class="fill" style="width:52%;background:linear-gradient(90deg,#ffc857,#ffd166)"></div></div><div class="s">5.2</div></div>
+    <div class="bar"><div class="n">安全性</div><div class="track"><div class="fill" style="width:42%;background:linear-gradient(90deg,#ff9f43,#ffb86b)"></div></div><div class="s">4.2</div></div>
+    <div class="bar"><div class="n">可测试性</div><div class="track"><div class="fill" style="width:30%;background:linear-gradient(90deg,#ff6b6b,#ff9f43)"></div></div><div class="s">3.0</div></div>
+  </div>
+  <p style="color:var(--dim);margin:8px 0 0;font-size:14px">
+    <b>一句话解读：</b>作者非常清楚自己在解决什么性能问题（预热、熔断、错误分类、防误杀），注释写得比大多数商业项目好；
+    但“写得对”和“守得住”是两件事——这台车发动机调得不错，刹车和行车记录仪还没装。
+  </p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="findings"><span class="num">03</span>问题清单</h2>
+<p class="lead">按“会不会真出事”排序，不按代码行数排序。每条都附可复现证据。</p>
+
+<table>
+  <thead><tr><th>#</th><th>问题</th><th>级别</th><th>一句话</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>服务端只认静态 <code>auth</code>，客户端只发时间签名 <code>sig</code></td><td><span class="sev p0">P0</span></td><td>配了密码的自建/Serverless 代理，搜索和详情全部 401；只有走 <code>auth=</code> 的豆瓣封面还能显示</td></tr>
+    <tr><td>2</td><td>SSRF 黑名单可被 <code>[::ffff:127.0.0.1]</code> 绕过</td><td><span class="sev p1">P1</span></td><td>一行 URL 就能让公网代理去读内网/云元数据</td></tr>
+    <tr><td>3</td><td>采集源数据未转义就进 <code>innerHTML</code>，且 WebView 挂了原生桥</td><td><span class="sev p1">P1</span></td><td>恶意源＝在 APK 里执行任意 JS，还能改代理端点</td></tr>
+    <tr><td>4</td><td><code>express.static(__dirname)</code> 把整个仓库当静态站发</td><td><span class="sev p2">P2</span></td><td><code>/server.mjs</code>、<code>/test/</code>、<code>/node_modules/</code> 都能下载</td></tr>
+    <tr><td>5</td><td>同样的代理策略写了 5 遍，已经开始漂移</td><td><span class="sev p2">P2</span></td><td>黑名单、UA、Referer 各抄一份，改一处漏四处</td></tr>
+    <tr><td>6</td><td>测试只盖住代理层，CI 也不跑测试</td><td><span class="sev p2">P2</span></td><td>3955 行电视 UI 零测试；P0 那个 bug 本该被一个用例拦住</td></tr>
+    <tr><td>7</td><td>巨型单文件 + 全局耦合，手写 <code>?v=72</code> 缓存戳</td><td><span class="sev p2">P2</span></td><td>3 个文件占了全仓 46% 的代码，改一行要通读一个文件</td></tr>
+    <tr><td>8</td><td>密码门是“篱笆”不是“墙”，公开部署还能当梯子</td><td><span class="sev p3">P3</span></td><td>前端密码只挡误触；JS 代理没有限速</td></tr>
+    <tr><td>9</td><td>死代码 / 遗留文件仍在仓库里发光</td><td><span class="sev p3">P3</span></td><td>4 个 JS 没人引用，<code>about.html</code>/<code>watch.html</code> 是上游遗产</td></tr>
+    <tr><td>10</td><td>时间戳只校验“太旧”，不校验“来自未来”</td><td><span class="sev p3">P3</span></td><td>捕获的签名可以永久复用（如果客户端不传 t）</td></tr>
+  </tbody>
+</table>
+
+<!-- ---------- P0 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p0">P0</span>
+    <h3>1 · 钥匙换了，锁没换：服务端只认 <code>auth</code>，客户端只发 <code>sig</code></h3>
+    <span class="tag">lib/proxy-core.mjs</span><span class="tag">4 个适配器</span><span class="tag">js/proxy-auth.js</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      小区换了<b>动态门禁码</b>（每分钟变一次的 <code>sig</code>），所有住户的手机都升级了，出门只报动态码。但<b>保安室的机器没升级</b>，它只认那张已经作废的<b>旧门禁卡</b>（静态 <code>auth=sha256(密码)</code>）。结果：住户说“我有动态码”，保安说“我不认识这玩意儿”，<b>一律拒之门外</b>。注意，这不是“安全太好”，这是<b>功能坏了</b>——而且表现很迷惑：豆瓣封面走 <code>localProxyUrl()</code>（仍用 <code>auth=</code>）能显示，其余所有图片与全部搜索/详情请求都 401。
+    </div>
+
+    <p><b>证据（本机实跑，两条命令就复现）：</b></p>
+<pre><code><span class="cmt"># 客户端现在这么发（js/proxy-auth.js:156、tv-remote.js:133、ProxyHandler.kt:122）</span>
+/proxy/&lt;target&gt;?<span class="bad">sig=&lt;HMAC(pwHash,"v1|分钟桶")&gt;</span>&amp;t=...
+
+<span class="cmt"># 服务端只这么认（lib/proxy-core.mjs:94-107）</span>
+if (auth !== cachedPasswordHash) return false;   <span class="cmt">// 只比对静态 sha256(密码)</span>
+
+<span class="cmt"># 实测（PASSWORD=testpw123，同一条豆瓣 URL）</span>
+?<span class="bad">sig=..</span>   -&gt; <span class="bad">401</span> 请求失败: 代理访问未授权
+?<span class="good">auth=..</span>  -&gt; <span class="good">404</span> <span class="cmt">（鉴权通过，是豆瓣自己返回的 404）</span></code></pre>
+
+    <p style="color:var(--dim)">补充一条反向证据：仓库外的 <code>scripts/proxy-lite.go</code>（真正的 VPS 转发端点，被 .gitignore 排除）<b>只接受 sig</b>、明确拒绝静态 auth；Android 的 <code>ProxyHandler.kt</code> 也只生成 sig。<b>也就是说：3 份实现已经升级，1 份 JS 核心没升。</b>客户端还留着 <code>localProxyUrl()</code> 用 <code>auth=</code> 拼图片 URL（config.js:118），于是两条通路都能“部分工作”，bug 被掩盖了。</p>
+
+    <div class="impact"><span>影响：配了 PASSWORD 的 server.mjs / Vercel / Netlify / Cloudflare 部署 → 搜索、详情、播放列表全 401</span><span>受影响的正是 README 里推荐的自建部署路径</span><span>本地 npm run dev（.env 里 PASSWORD 已设置）也会中招</span></div>
+
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>在 <code>lib/proxy-core.mjs</code> 里实现 <code>sigValid(sig, t, cfg)</code>：<code>HMAC-SHA256(sha256(PASSWORD), "v1|" + floor(t/60000))</code>，允许 ±1 分钟窗口，用常量时间比较；<b>顺手把静态 auth 彻底删掉</b>（否则留着就还是永久钥匙）。</li>
+        <li>四个入口都改成传 <code>sig: req.query.sig</code>（server.mjs、api/proxy、netlify、cloudflare），删掉 <code>auth</code> 参数。</li>
+        <li><code>localProxyUrl()</code>（图片通路）也换成 <code>bucketSigSync()</code>，别留半条旧路。</li>
+        <li>加一个“跨实现测试向量”：固定 pw / bucket / 期望 sig 十六进制，同时断言 <code>js/hash.js</code>、JS 核心、Kotlin 三者一致。<i>（已验证 js/hash.js 的 HMAC 与 Node 原生 crypto 输出逐字节一致）</i></li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P1-2 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p1">P1</span>
+    <h3>2 · SSRF 黑名单：挡住 <code>127.0.0.1</code>，没挡住 <code>[::ffff:127.0.0.1]</code></h3>
+    <span class="tag">lib/proxy-core.mjs:117</span><span class="tag">ProxyHandler.kt:405</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      门卫手里有张纸条：“<b>127.0.0.1 不许进</b>”。可同一个人换了身衣服（IPv6 写法 <code>::ffff:127.0.0.1</code>），门卫就认不出来了，直接放行。而且这张纸条漏了<b>最重要的一个门</b>：<code>169.254.169.254</code>——云服务器的“内部档案柜”，里面放着临时凭证。在 AWS/GCP/阿里云的机器上，这等于把服务器身份证递给了别人。
+    </div>
+
+    <p><b>证据（本机起了个假的“内网服务”，让它吐 SECRET）：</b></p>
+<pre><code>http://127.0.0.1:PORT/                -&gt; <span class="good">400</span> 无效的 URL          <span class="cmt">✔ 挡住了</span>
+http://[::1]:PORT/                    -&gt; <span class="good">400</span> 无效的 URL          <span class="cmt">✔ 挡住了</span>
+http://127.1:PORT/                    -&gt; <span class="good">400</span>                   <span class="cmt">✔ WHATWG URL 会归一化</span>
+http://0x7f000001:PORT/               -&gt; <span class="good">400</span>                   <span class="cmt">✔</span>
+<span class="bad">http://[::ffff:127.0.0.1]:PORT/       -&gt; 200 INTERNAL-SECRET</span>      <span class="cmt">✘ 完全绕过，读到内网内容</span>
+<span class="bad">http://[::ffff:7f00:1]:PORT/           -&gt; 200 INTERNAL-SECRET</span>      <span class="cmt">✘ 同上</span>
+<span class="bad">http://[::]:PORT/                      -&gt; 502 fetch failed</span>        <span class="cmt">✘ 没被拦，只是本机没人监听</span>
+http://169.254.169.254/latest/meta-data/ -&gt; 504（没被拦，只是本机没路由）</code></pre>
+
+    <p style="color:var(--dim)">根因：校验是<b>字符串前缀匹配</b>（<code>host.startsWith('192.168.')</code> 等），而不是<b>解析出 IP 再判断它属不属于私有网段</b>。另外 <code>redirect: 'follow'</code> 之后<b>没有对最终地址二次校验</b>——一个外部站点 302 到内网同样能穿透。<code>172.</code> 这个前缀还把 172.0.0.0/8 全封了（误伤，但不致命）。</p>
+
+    <div class="impact"><span>影响：公网部署的代理可被当作内网探测器 / 云凭证窃取入口</span><span>Android 侧更弱：用的是 <code>java.net.URI</code>，不做数字 IP 归一化，<code>2130706433</code> 这种写法也能过</span><span>前提：需要先拿到合法鉴权</span></div>
+
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>改用 <b>IP 网段判断</b>而不是字符串前缀：<code>127/8、10/8、172.16/12、192.168/16、169.254/16、100.64/10、0/8、::1/128、fe80::/10、fc00::/7、::ffff:0:0/96、::/96</code>。</li>
+        <li>IPv4-mapped IPv6 先展开成 IPv4 再判（这一条就能堵住上面两个 200）。</li>
+        <li><code>redirect: 'manual'</code>，自己跟 3~5 跳，<b>每一跳都重新校验</b>。</li>
+        <li>更进一步：解析 DNS 后校验<b>连接到的 IP</b>（防 rebinding），或干脆给公网部署加 <code>ALLOW_HOSTS</code> 白名单——<code>proxy-lite.go</code> 已经有 <code>--allow-hosts</code>，JS 核心没有，这是个现成的不对称。</li>
+        <li>把上面那张测试表直接变成 <code>test/proxy-core.test.mjs</code> 的参数化用例。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P1-3 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p1">P1</span>
+    <h3>3 · 采集源的字符串被当 HTML 拼进页面，而 WebView 上挂着原生桥</h3>
+    <span class="tag">js/tv-remote.js:741 / 1717 / 2176</span><span class="tag">MainActivity.kt:224</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      这个 App 的本质是“<b>把陌生人写的纸条贴到你家墙上</b>”。贴的时候它只擦掉了纸条上的双引号，没擦掉 <code>&lt;</code> 和 <code>&gt;</code>。于是一个恶意采集源只要在影片封面地址里写一句 <code>x" onerror="…</code>，就能在你电视上<b>执行任意 JS</b>。<br><br>
+      更麻烦的是：这个页面背后挂着一个“<b>遥控器直通对讲机</b>”（<code>addJavascriptInterface</code>），能调 <code>setProxyEndpoint()</code>（<b>把出网端点改成攻击者的服务器</b>）、<code>exitApp()</code>（退出应用）、<code>saveTextFile()</code>。所以“一个坏源”能做的事，比“页面错乱”严重得多。
+    </div>
+
+<pre><code><span class="cmt">// tv-remote.js:31 —— 注释说是“转义”，但只处理了三个字符里的两个语义</span>
+const esc = s =&gt; String(s).replace(/&amp;/g,'&amp;amp;').replace(/&lt;/g,'&amp;lt;').replace(/"/g,'&amp;quot;');
+
+<span class="cmt">// tv-remote.js:739 / 1712 —— 只转义双引号，然后把值放进 HTML 文本和 src="…" 属性</span>
+const safeTitle = (item.title || '').replace(/"/g, '&amp;quot;');
+tile.innerHTML = `&lt;img src="${<span class="bad">proxyImg(rep.vod_pic)</span>}" …&gt;`
+              + `&lt;div class="cap-title"&gt;${<span class="bad">title</span>}&lt;/div&gt;`;
+
+<span class="cmt">// tv-remote.js:2176 —— 元信息直接 innerHTML</span>
+document.getElementById('detailMeta').innerHTML =
+  [info.year, info.area, info.type, r.source_name].map(x =&gt; `&lt;span&gt;${x}&lt;/span&gt;`).join('');
+</code></pre>
+
+    <p style="color:var(--dim)"><code>vod_pic / vod_name / source_name</code> 全部来自<b>用户自己添加的第三方采集源</b>和 <b>TVBOX 订阅导入</b>——这是整个系统里最不可信的数据。全站 <code>innerHTML</code> 共 61 处（tv-remote）+ 18（player）+ 11（ui），采用“逐个手动 esc”的方式，漏一个就是一个洞。同时 <code>index.html</code> / <code>player.html</code> <b>没有任何 CSP</b>，也没有 <code>X-Frame-Options</code> 兜底（server.mjs 设了后者，静态部署没有）。</p>
+
+    <div class="impact"><span>影响：恶意/被投毒的采集源 → 在 APK 内执行 JS → 改代理端点、读 localStorage（含 proxyAuthHash）、退出应用</span><span>播放器兜底路径（网页版）同样中招</span></div>
+
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>把 <code>esc()</code> 改成完整的 5 字符转义（<code>&amp; &lt; &gt; " '</code>），并<b>只允许它在模板里出现</b>：<code>src="${esc(url)}"</code>。</li>
+        <li>更稳的做法：卡片改用 <code>textContent</code> / <code>img.src = …</code> 构建（<code>makeCard</code> 已经有一半在这么做，统一掉）。</li>
+        <li>两个 HTML 都加 CSP：<code>default-src 'self'; img-src 'self' data: https:; connect-src 'self' https:; script-src 'self'</code>——顺手也能挡掉内联 <code>onerror=</code>（现在满屏都是内联事件）。</li>
+        <li>原生桥加“白名单校验”：<code>setProxyEndpoint</code> 只接受 https 且需二次确认，或改成只从设置页调用（加一个 <code>@JavascriptInterface</code> 的调用来源校验）。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P2-4 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p2">P2</span>
+    <h3>4 · <code>express.static(__dirname)</code>：整个仓库都是公开静态资源</h3>
+    <span class="tag">server.mjs:113</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      你只想让客人看<b>客厅</b>，结果把<b>整栋楼的钥匙</b>挂在了门口：谁都能打开抽屉看你的服务器源码、测试文件、部署脚本，甚至 <code>node_modules</code> 里每个包的版本（版本号本身就是一个漏洞线索）。好消息是灶台（<code>.env</code>）藏起来了——<code>serve-static</code> 默认忽略点文件。
+    </div>
+<pre><code><span class="cmt"># 本机起了 server.mjs 之后实测</span>
+/server.mjs                      -&gt; <span class="bad">200</span>   <span class="cmt">服务端源码</span>
+/lib/proxy-core.mjs              -&gt; <span class="bad">200</span>   <span class="cmt">代理核心源码</span>
+/test/proxy-core.test.mjs        -&gt; <span class="bad">200</span>
+/scripts/start.sh                -&gt; <span class="bad">200</span>
+/TODO.md                         -&gt; <span class="bad">200</span>   <span class="cmt">未来计划一览</span>
+/node_modules/express/package.json -&gt; <span class="bad">200</span>
+/.env                            -&gt; <span class="good">404</span>   <span class="cmt">✔ 点文件默认被忽略，目前没泄露密码</span></code></pre>
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>换成显式白名单：<code>app.use(express.static('public'))</code>，或对每个已知目录 <code>app.use('/js', express.static('js'))</code> 这样逐个挂。</li>
+        <li>至少加一层拦截：<code>app.use((req,res,next)=&gt; /\/(server\.mjs|test|scripts|node_modules|lib)\//.test(req.path) ? res.status(404).end() : next())</code>。</li>
+        <li>顺手给 HTML 加 <code>frame-ancestors 'none'</code> / <code>X-Frame-Options: DENY</code>（server.mjs 现在是 SAMEORIGIN）。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P2-5 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p2">P2</span>
+    <h3>5 · 同一套代理策略写了 5 遍，已经开始各不相同</h3>
+    <span class="tag">lib/proxy-core.mjs</span><span class="tag">3× 适配器</span><span class="tag">ProxyHandler.kt</span><span class="tag">proxy-lite.go（仓库外）</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      家里有 5 个门卫，每个人手里都是一张<b>手抄的规则纸条</b>：UA 写什么、谁不许进、豆瓣要不要带 Referer、失败几次算熔断。抄的时候都对，但以后改规则时，你得记住去改 5 张纸条。<b>第 1 号问题（sig/auth）就是这张纸没同步的现实后果。</b>
+    </div>
+    <p>已经能观察到的不对齐（真·代码级）：</p>
+    <table>
+      <thead><tr><th>策略</th><th>lib/proxy-core.mjs</th><th>ProxyHandler.kt</th><th>proxy-lite.go</th></tr></thead>
+      <tbody>
+        <tr><td>鉴权</td><td>静态 <code>auth</code>（✘ 旧）</td><td>只发 <code>sig</code>，本机不校验</td><td>只收 <code>sig</code>，拒绝 auth</td></tr>
+        <tr><td>内网黑名单</td><td>localhost,127.0.0.1,0.0.0.0,::1,[::1]</td><td>localhost,127.0.0.1,0.0.0.0,::1（缺 [::1]）</td><td><code>--allow-hosts</code> 白名单</td></tr>
+        <tr><td>限速</td><td>无</td><td>无（本地不需要）</td><td>有（每 IP 600/min）</td></tr>
+        <tr><td>熔断</td><td>进程/实例级</td><td>进程级</td><td>进程级</td></tr>
+        <tr><td>UA / 豆瓣 Referer</td><td>✔</td><td>✔（手抄）</td><td>✔（手抄）</td></tr>
+      </tbody>
+    </table>
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>把“策略常量 + 校验逻辑”抽成一个<b>机器可读的规则文件</b>（JSON/TS 类型 + codegen），或至少写一份 <code>docs/proxy-contract.md</code> 并让测试读取它。</li>
+        <li>Kotlin 侧不追求代码复用，但要<b>共享测试向量</b>：把 sig 算法、错误文案（<code>ENOTFOUND</code>/<code>certificate</code>）、黑名单用例变成 <code>test/contract-vectors.json</code>，三端各跑一遍。</li>
+        <li>日志里的<b>错误文案其实是契约</b>（前端 <code>HARD_FAILURE_BODY</code> 正则靠它判断死源），这类“隐式接口”最该被测试固定。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P2-6 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p2">P2</span>
+    <h3>6 · 13 个测试全绿，但只覆盖了 1/6 的代码；CI 也不跑测试</h3>
+    <span class="tag">test/</span><span class="tag">.github/workflows/build-apk.yml</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      你家有 6 个房间，只有厨房装了烟雾报警器——而且报警器的电线还没接到总闸（CI 只编译 APK，<b>不跑 <code>npm test</code></b>）。所以 P0 那个“全站 401”的 bug 一路畅通：现有用例只测了“<b>没带参数 → 401</b>”，从没测过“<b>带了新签名 → 200</b>”。
+    </div>
+<pre><code><span class="cmt"># 现在拥有的（13 个，全部通过，质量其实不错）</span>
+✔ 二进制字节透传  ✔ JSON 透传  ✔ 缺鉴权 401  ✔ 503 退避重试
+✔ 读体超时 504   ✔ SSRF 拦截  ✔ 豆瓣 Referer  ✔ 403 熔断  ✔ 3 个适配器 + OPTIONS
+
+<span class="cmt"># 完全没有的</span>
+✘ 有效签名 → 200（<span class="bad">就是它漏掉了 P0</span>）   ✘ 签名过期 / 跨分钟桶 / 未来时间
+✘ tv-remote.js 的焦点导航（3955 行）         ✘ 搜索结果按片名聚合去重（mergeResults）
+✘ 源健康熔断的“不误杀”规则（search.js）      ✘ TVBOX 订阅解析  ✘ 集数解析 / m3u8 广告过滤</code></pre>
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>CI 第一件事：<code>npm ci &amp;&amp; npm test</code>，挂了就别出包。成本 30 秒，收益最高。</li>
+        <li>补 3 类“语言级”测试：给 <code>tv-remote.js</code> 做个最小的 DOM stub（或用 <code>node:test</code> + jsdom）测 <code>mergeResults</code> / <code>healthScore</code> / <code>esc</code> 这类纯函数——这些函数是<b>纯的</b>，很好测，只是现在没导出。</li>
+        <li>把 <code>lib/proxy-core.mjs</code> 的鉴权、黑名单做成<b>参数化表驱动测试</b>（上面两张表直接抄进用例）。</li>
+        <li>Kotlin 侧至少给 <code>M3u8AdFilterDataSource.filter()</code> 加 JVM 单测——它是纯字符串处理，和播放器无关，最容易测。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P2-7 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p2">P2</span>
+    <h3>7 · 三个文件吃掉半壁江山：无模块化，靠 <code>&lt;script&gt;</code> 顺序和全局变量粘起来</h3>
+    <span class="tag">tv-remote.js 3955</span><span class="tag">player.js 2217</span><span class="tag">PlayerActivity.kt 1135</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      仓库里没有 <code>import/export</code>、没有打包器、没有 lint。<code>index.html</code> 里 15 个 <code>&lt;script&gt;</code> 像插线板一样串着插，谁先谁后全靠约定；<code>window.API_SITES</code>、<code>window.ProxyAuth</code>、<code>window.VelioraHash</code> 这些全局名字就是模块系统。缓存更新靠手写 <code>?v=72</code>（<b>改了文件忘了改数字 = 用户还在跑旧代码</b>）。
+    </div>
+    <div class="metrics">
+      <div class="metric"><div class="v">3,955</div><div class="k">tv-remote.js</div><div class="note">全仓 25%</div></div>
+      <div class="metric"><div class="v">2,217</div><div class="k">player.js</div><div class="note">14%</div></div>
+      <div class="metric"><div class="v">1,135</div><div class="k">PlayerActivity.kt</div><div class="note">含弹窗/快捷键/跳过片头</div></div>
+      <div class="metric"><div class="v">46%</div><div class="k">三个文件合计占比</div><div class="note">11,215 行 JS + 2,662 行 Kotlin</div></div>
+    </div>
+    <p style="color:var(--dim)">codegraph 也印证了“中心化”：<code>main</code> 之外绝大多数调用都汇聚在 <code>tv-remote.js</code> 这一个 IIFE 里；<code>esc</code>/<code>toast</code>/<code>store</code> 这类小工具被 200+ 处引用，却没有任何边界。</p>
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>不必上 React/Vue，但<b>可以上原生 ESM</b>：把纯逻辑（dedupe、health、拼音、格式化、API 解析）拆成 <code>js/lib/*.js</code> 并 <code>export</code>，UI 层保持现状。这样测试也不需要 DOM stub 了。</li>
+        <li><code>?v=72</code> 改成构建时注入的 hash（哪怕是一个 5 行的 shell 脚本 + <code>sed</code>），或让 <code>server.mjs</code> 用文件 mtime 生成。</li>
+        <li>加 ESLint（只需 <code>no-undef</code> + <code>no-unused-vars</code> 两条规则）就能立刻暴露几个隐藏 bug，比如只在某个页面加载的函数被另一个页面调用。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P3-8 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p3">P3</span>
+    <h3>8 · 密码门是篱笆不是墙；公开部署还差一把限速锁</h3>
+    <span class="tag">js/password.js</span><span class="tag">lib/proxy-core.mjs</span>
+  </div>
+  <div class="body">
+    <div class="eli5">
+      <span class="who">ELI5</span>
+      前端那个密码框，作用跟“<b>请勿入内</b>”的牌子差不多——它把 <code>passwordVerified=true</code> 写进 localStorage，任何人开控制台敲一行就能跳过。真正的锁其实只有代理鉴权那一把（这也是“必须设 PASSWORD”的真正原因，README 说对了）。另外 JS 代理<b>没有任何限速</b>，密码一旦泄露（比如有人把带 <code>sig</code> 的 URL 贴到群里），它就成了一台<b>免费的公网梯子</b>——<code>proxy-lite.go</code> 有 <code>--rate</code> 和 <code>--allow-clients</code>，JS 核心一个都没有。
+    </div>
+    <div class="impact"><span>CORS 默认 <code>*</code></span><span>无 <code>ALLOW_HOSTS</code> 白名单</span><span>无每 IP 限速</span><span>无并发/带宽预算（只有并发数上限）</span></div>
+    <div class="fix">
+      <div class="t">建议修法</div>
+      <ul>
+        <li>README 把“前端密码 = 防误触，不是安全边界”讲明（现在说的是“密码门与代理鉴权将正常生效”，容易误解）。</li>
+        <li>JS 核心补上 <code>RATE_PER_MIN</code> + <code>ALLOW_HOSTS</code>，环境变量名和 <code>proxy-lite.go</code> 保持一致。</li>
+        <li>CORS 默认改成“同源”，需要跨域部署时再显式配。</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- ---------- P3-9 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p3">P3</span>
+    <h3>9 · 死代码与上游遗产：4 个 JS 没人引用</h3>
+  </div>
+  <div class="body">
+    <div class="eli5"><span class="who">ELI5</span>车库里还放着上游 LibreTV 的旧零件：<code>pwa-register.js</code>、<code>sha256.js</code>、<code>service-worker.js</code> 没有任何 HTML 引用；<code>watch.js</code> 只被遗留的 <code>watch.html</code> 引用；<code>about.html</code> 同样在电视端没有入口。<b>死代码最贵的地方不是体积，而是“读代码的人要多花时间判断它到底活没活”。</b></div>
+<pre><code>index.html        加载 15 个脚本（mobile 版遗留的 ui.js 不在此列）
+player.html       加载 14 个脚本（含 tailwind.min.js 441 个符号，只为一个兜底播放器）
+无人引用          js/pwa-register.js  js/sha256.js  service-worker.js
+仅遗产页面引用     js/watch.js → watch.html / about.html</code></pre>
+    <div class="fix"><div class="t">建议修法</div><ul><li>删掉四个无人引用的文件（<code>middleware.js</code> 需要的 <code>js/sha256.js</code> 其实也该改成 <code>lib/</code> 下的共享实现，别让 Vercel middleware 从 <code>js/</code> 里 import 浏览器代码）。</li><li><code>js/hash.js</code> 与 <code>js/sha256.js</code> 现在是两套 SHA-256——合成一套，顺便消掉 <code>libs/sha256.min.js</code>。</li></ul></div>
+  </div>
+</div>
+
+<!-- ---------- P3-10 ---------- -->
+<div class="finding">
+  <div class="head">
+    <span class="sev p3">P3</span>
+    <h3>10 · 时间戳只校验“太旧”，不校验“来自未来”</h3>
+    <span class="tag">lib/proxy-core.mjs:102</span>
+  </div>
+  <div class="body">
+<pre><code>if (timestamp) {
+  const t = parseInt(timestamp, 10);
+  if (!Number.isFinite(t) || Date.now() - t &gt; AUTH_MAX_AGE_MS) return false;
+}
+<span class="cmt">// ① 不传 t 就完全不校验时间 → 静态 auth 永久有效（配合 P0 更危险）</span>
+<span class="cmt">// ② t = 9999999999999（未来）永远通过 → 捕获后可永久重放</span></code></pre>
+    <div class="fix"><div class="t">建议修法</div><ul><li>改成 <code>Math.abs(Date.now() - t) &gt; AUTH_MAX_AGE_MS</code>，并<b>强制要求 t 存在</b>。</li><li>签名的窗口本来就是一分钟，10 分钟的容差偏大——反正客户端 15 秒刷新一次，缩到 ±90 秒足够。</li><li>比较用常量时间（<code>crypto.timingSafeEqual</code> / 手写按位异或），字符串 <code>!==</code> 会泄漏前缀。</li></ul></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="good"><span class="num">04</span>值得表扬的地方（真的）</h2>
+<p class="lead">这份代码里有一些东西，很多“正经项目”都没做到。</p>
+
+<div class="two">
+  <div class="good-card">
+    <h3>① 代理核心的“错误分类”很讲究</h3>
+    <p style="color:#c6d8ce">熔断不是简单“失败 3 次就封”，而是区分<b>致命</b>（证书过期 / ENOTFOUND / 403 封禁）和<b>瞬时</b>（超时 / 5xx / 429）。代码里甚至写了<code>“超时不加任何关键词 —— 慢 ≠ 坏”</code>。前端 <code>search.js</code> 还有一层“客户端源熔断”，判断规则（<code>BAN_BODY</code> 正则）和服务端文案严格对齐。</p>
+    <p style="color:#8fb3a3;font-size:13.5px;margin:0">这是被“搜着搜着只剩一个源”这种真实 bug 教育出来的设计。</p>
+  </div>
+  <div class="good-card">
+    <h3>② 起播预热是“懂硬件的人”才能写出来的</h3>
+    <p style="color:#c6d8ce"><code>PlaybackPrefetch.kt</code> 用 <code>HttpURLConnection</code> 而不是 OkHttp，<b>故意</b>和 ExoPlayer 的 <code>DefaultHttpDataSource</code> 共用连接栈；读完<b>不 disconnect</b>，把 socket 还给进程级 keep-alive 池，让紧接着的分片请求直接复用。还自动预热 master 的第一路子 playlist、片尾前 3 分钟刷一次下一集。</p>
+    <p style="color:#8fb3a3;font-size:13.5px;margin:0">注释里连“预热命中率低说明源站 302 了”这种排障路径都写了。</p>
+  </div>
+  <div class="good-card">
+    <h3>③ 注释解释“为什么”，而不是“是什么”</h3>
+    <p style="color:#c6d8ce">例：为什么不把豆瓣走远程代理（国内直连更稳 + 海外 IP 被拒）、为什么用 fetch 而不是 axios（豆瓣 EdgeOne 人机校验会返回 200 + HTML 挑战页，axios 表现为图片空响应）、为什么 <code>sig</code> 替代 <code>auth</code>（静态哈希是永久钥匙）。</p>
+    <p style="color:#8fb3a3;font-size:13.5px;margin:0">这类注释是<b>防止未来的人把坑再踩一遍</b>的唯一办法。</p>
+  </div>
+  <div class="good-card">
+    <h3>④ 有“不误杀”的产品意识</h3>
+    <p style="color:#c6d8ce">403 不直接判死，要 body 坐实是封禁（<code>cloudflare / 防盗链 / cf-ray</code>）；空结果也缓存但 TTL 只有 60 秒；健康记录键名带 <code>v2</code> 防止旧误判把人锁死。<b>这是把“线上数据”当作设计输入。</b></p>
+    <p style="color:#8fb3a3;font-size:13.5px;margin:0">唯一可惜的是：这些规则都没有测试保护，改一下就悄悄变了。</p>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="plan"><span class="num">05</span>下一步怎么修（按性价比排序）</h2>
+
+<div class="card">
+  <table>
+    <thead><tr><th>优先级</th><th>做什么</th><th>成本</th><th>收益</th></tr></thead>
+    <tbody>
+      <tr><td><span class="sev p0">今天</span></td><td>JS 代理核心实现 <code>sig</code> 校验、删掉静态 <code>auth</code>、四个入口改传 <code>sig</code>；补 2 个测试（有效签名 200 / 过期 401）</td><td>半天</td><td>修好“自建部署全站 401”，并防止它再回归</td></tr>
+      <tr><td><span class="sev p0">今天</span></td><td>CI 加 <code>npm ci &amp;&amp; npm test</code></td><td>10 分钟</td><td>后面所有改动都有一道网</td></tr>
+      <tr><td><span class="sev p1">本周</span></td><td>SSRF 改成 IP 网段判定 + IPv4-mapped 展开 + 重定向逐跳校验</td><td>半天</td><td>堵住演示里那个 200</td></tr>
+      <tr><td><span class="sev p1">本周</span></td><td><code>esc()</code> 补全 + 图片 URL 走 <code>esc()</code> + 两个 HTML 加 CSP</td><td>1 天</td><td>把“坏源 = 任意 JS”降级成“坏源 = 难看”</td></tr>
+      <tr><td><span class="sev p2">这个月</span></td><td><code>express.static</code> 收敛到白名单目录</td><td>1 小时</td><td>不再公开服务端源码</td></tr>
+      <tr><td><span class="sev p2">这个月</span></td><td>抽出纯函数到 <code>js/lib/</code> 并加 ESM 导出 + 5~8 个单测</td><td>2 天</td><td>电视 UI 第一次拥有可测边界</td></tr>
+      <tr><td><span class="sev p3">有空再说</span></td><td>删死代码、合并两套 SHA-256、<code>?v=</code> 自动生成、ESLint</td><td>1 天</td><td>readability 提升</td></tr>
+      <tr><td><span class="sev p3">有空再说</span></td><td>JS 代理补限速 + <code>ALLOW_HOSTS</code>，跟 <code>proxy-lite.go</code> 参数对齐</td><td>半天</td><td>公开部署不再能当梯子</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="card flat">
+  <h3>如果只做三件事</h3>
+  <p style="margin:0;color:var(--dim)">
+    <b>1）</b>让服务端认得 <code>sig</code>（P0，功能性 bug，用户能直接感知）；<br>
+    <b>2）</b>CI 跑测试 + 给 <code>proxy-core</code> 补“有效签名”用例（防止问题 1 复发）；<br>
+    <b>3）</b>SSRF 改用网段判断（这是“被人发现后会被拿去做坏事”的那一类）。
+  </p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="method"><span class="num">06</span>方法与证据</h2>
+
+<div class="card">
+  <h3>用了什么</h3>
+  <ul class="clean">
+    <li><b>codegraph</b>（<code>codegraph status</code> / <code>files</code> / MCP <code>codegraph_explore</code>）：拿符号源码 + 调用路径 + blast radius。索引 49 文件 / 1,786 节点 / 8,031 边，<code>✓ up to date</code>。<span style="color:var(--dim2)">（索引由 v1.5.0 构建，服务端 1.6.2，提示可重建；本次未重建，因为查询结果与磁盘源码逐字一致。）</span></li>
+    <li><b>实证</b>：直接 <code>import</code> <code>lib/proxy-core.mjs</code> 跑入参矩阵；起本地 <code>server.mjs</code> 用 <code>curl</code> 验静态暴露与 401/200。</li>
+    <li><b>交叉验证</b>：把 <code>js/hash.js</code> 的纯 JS HMAC 与 Node <code>crypto.createHmac</code> 对同一输入比对——<b>逐字节一致</b>，说明客户端签名算法本身没问题，问题只在服务端没实现它。</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3>复现命令（可直接粘）</h3>
+<pre><code><span class="cmt"># 1. P0：客户端签名被服务端拒绝</span>
+node -e "import('./lib/proxy-core.mjs').then(async m=&gt;{const {createHash,createHmac}=await import('node:crypto');
+const pw='pw',h=createHash('sha256').update(pw).digest('hex');
+const sig=createHmac('sha256',h).update('v1|'+Math.floor(Date.now()/60000)).digest('hex');
+for(const a of [{auth:h},{auth:sig}]){const r=await m.handleProxyRequest({targetUrl:'http://127.0.0.1/x',env:{PASSWORD:pw},timestamp:Date.now(),...a});
+console.log(a.auth===h?'static auth':'sig       ','-&gt;',r.status)}})"
+
+<span class="cmt"># 2. P1：SSRF 绕过（先在本机起一个返回 SECRET 的服务，再用 ::ffff 访问）</span>
+<span class="cmt">#    见报告正文的入参矩阵，结论：http://[::ffff:127.0.0.1]:PORT/ -&gt; 200 INTERNAL-SECRET</span>
+
+<span class="cmt"># 3. P2：静态暴露</span>
+PORT=18099 PASSWORD=test node server.mjs &amp;
+curl -o /dev/null -w '%{http_code}\n' http://localhost:18099/server.mjs      <span class="cmt"># 200</span>
+curl -o /dev/null -w '%{http_code}\n' http://localhost:18099/.env            <span class="cmt"># 404（好）</span>
+
+<span class="cmt"># 4. 现有测试</span>
+npm test   <span class="cmt"># 13 pass / 0 fail</span></code></pre>
+</div>
+
+<div class="card">
+  <h3>本次审查没有覆盖到的</h3>
+  <ul class="clean" style="color:var(--dim)">
+    <li>真机表现：起播耗时、预热命中率、弱网缓冲——<b>只能在电视上验</b>（TODO.md 里也标着待验证）。</li>
+    <li>仓库外的 <code>scripts/proxy-lite.go</code>（.gitignore 排除）：只读了注释与 <code>--help</code> 文案，没有做完整审查。它有 <code>--allow-hosts</code>/<code>--rate</code>/<code>--allow-clients</code>，很可能比 JS 核心更硬。</li>
+    <li>Serverless 三家的实际部署行为（冷启动、平台 10s 上限）——仓库里只有适配层。</li>
+    <li>依赖链漏洞（<code>npm audit</code> 未跑；<code>node_modules</code> 有 100 个包，Express 5 / cors / dotenv）。</li>
+  </ul>
+</div>
+
+<footer>
+  审查方式：codegraph 结构图谱 + 静态阅读 + 本机实证运行 · 报告为单文件，无外部依赖<br>
+  范围：<code>js/ lib/ api/ functions/ netlify/ android/ test/ server.mjs middleware.js</code>（不含 <code>libs/*.min.js</code>）<br>
+  生成于本次会话；文件路径均相对于仓库根目录。
+</footer>
+
+</div>
+</body>
+</html>
