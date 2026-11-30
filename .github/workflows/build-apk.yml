@@ -28,6 +28,11 @@ jobs:
       - name: Run tests
         run: npm test
 
+      # 用 headless Chrome 跑一遍页面：搜索/详情/海报/签名/CSP。
+      # 上一轮就是靠它发现"CSS url() 做了 HTML 转义 → & 变成 &amp; → 401"。
+      - name: Browser end-to-end smoke
+        run: npm run test:e2e
+
   build:
     name: Build Android APK
     needs: test

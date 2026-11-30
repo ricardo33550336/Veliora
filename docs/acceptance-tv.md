@@ -23,12 +23,18 @@ adb shell dumpsys package org.veliora.television | grep -E "versionName|versionC
 #   期望：versionName=1.1.2  versionCode=8
 ```
 
-**先做桌面端 30 秒冒烟**（比电视快，能提前发现 CSP / 图片通路问题）：
+**先跑自动冒烟**（把 A / B / E 三组覆盖掉，比手点快得多）：
 
 ```bash
-npm test                       # 27 pass
-PASSWORD=test123 npm start     # 打开 http://localhost:8080
+npm test          # 27 pass：代理/签名/SSRF/适配器
+npm run test:e2e  # 14 pass：真 Chrome 跑 启动→搜索→详情→海报→player.html→签名/CSP
 ```
+
+`test:e2e` 会自动起一个本地 mock 采集源 + `server.mjs` + headless Chrome，
+截图落在 `$TMPDIR/veliora-e2e-shots/`（失败时先看截图）。
+它覆盖不到 Android 专有部分，所以下面 A~I 只留 TV 上需要人眼确认的项。
+
+或者手动：“npm start” 后打开 `http://localhost:8080` 自己点。
 
 | 看什么 | 期望 |
 |---|---|
